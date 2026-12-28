@@ -1068,6 +1068,18 @@ mod tests {
     }
 
     #[test]
+    fn a_generated_trailer_counts_the_free_entry() {
+        let mut document = Source::parse(&minimal_pdf()).unwrap();
+        document.trailer = None;
+        let rebuilt = Source::to_bytes(&document);
+        let reparsed = Source::parse(&rebuilt).unwrap();
+        assert_eq!(
+            reparsed.trailer.unwrap().get(b"Size"),
+            Some(&Value::Integer(4))
+        );
+    }
+
+    #[test]
     fn documents_assemble_back_to_parsable_files() {
         let bytes = minimal_pdf();
         let document = Source::parse(&bytes).unwrap();
