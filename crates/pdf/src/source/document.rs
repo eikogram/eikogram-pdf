@@ -136,7 +136,9 @@ impl Source {
             let mut runs: Vec<Vec<(i64, usize)>> = Vec::new();
             for entry in &offsets {
                 match runs.last_mut() {
-                    Some(run) if run.last().and_then(|(o, _)| o.checked_add(1)) == Some(entry.0) => {
+                    Some(run)
+                        if run.last().and_then(|(o, _)| o.checked_add(1)) == Some(entry.0) =>
+                    {
                         run.push(*entry)
                     }
                     _ => runs.push(vec![*entry]),
@@ -1164,10 +1166,15 @@ mod tests {
         table: &std::collections::HashMap<i64, (usize, bool)>,
         oid: i64,
     ) {
-        let (offset, in_use) = *table.get(&oid).unwrap_or_else(|| panic!("no entry for {oid}"));
+        let (offset, in_use) = *table
+            .get(&oid)
+            .unwrap_or_else(|| panic!("no entry for {oid}"));
         assert!(in_use, "entry for {oid} is free");
         let header = format!("{oid} 0 obj");
-        assert!(bytes[offset..].starts_with(header.as_bytes()), "entry for {oid} is off");
+        assert!(
+            bytes[offset..].starts_with(header.as_bytes()),
+            "entry for {oid} is off"
+        );
     }
 
     fn document_with_oids(oids: &[i64]) -> Document {
