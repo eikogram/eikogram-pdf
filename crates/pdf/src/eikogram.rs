@@ -3669,6 +3669,30 @@ mod tests {
     }
 
     #[test]
+    fn drawing_xref_includes_the_free_entry_and_page_content_stream() {
+        let document = build_document("0 0 100 50 re S 0 0 m 100 50 l S", dict(vec![]));
+        let projected = document_to_drawing(&document).unwrap();
+        let lowered = drawing_to_document(&projected.drawing).unwrap();
+        let bytes = crate::to_bytes(&lowered.document);
+
+        // The parser tolerates extra rows, so check the declared count directly.
+        assert!(String::from_utf8_lossy(&bytes).contains("\nxref\n0 5\n0000000000 65535 f"));
+        let reparsed = crate::parse(&bytes).unwrap();
+        let xref = reparsed.xref.as_ref().unwrap();
+        assert_eq!(xref.entries.len(), 5);
+        let crate::model::XrefEntryKind::InUse { offset } = xref.entry(4).unwrap().kind else {
+            panic!("missing page content stream offset");
+        };
+        assert!(bytes[offset..].starts_with(b"4 0 obj"));
+        assert_eq!(
+            reparsed.trailer.as_ref().unwrap().get(b"Size"),
+            Some(&Value::Integer(5))
+        );
+        let round_trip = document_to_drawing(&reparsed).unwrap();
+        assert_eq!(round_trip.drawing.items.len(), 2);
+    }
+
+    #[test]
     fn lowering_a_drawing_round_trips_through_serialized_pdf() {
         let document = build_document(
             "0 0 100 50 re S BT /F1 12 Tf 10 20 Td (Hi) Tj ET",

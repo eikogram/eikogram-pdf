@@ -125,21 +125,17 @@ impl Source {
             }
         }
         let xref_position = out.len();
-        out.extend_from_slice(b"xref\n");
-        if !offsets.is_empty() {
-            out.extend_from_slice(format!("0 {}\n", offsets.len()).as_bytes());
-            out.extend_from_slice(b"0000000000 65535 f\n");
-            for (oid, offset) in &offsets {
-                let object = &document.objects[oid];
-                out.extend_from_slice(format!("{offset:010} {:05} n\n", object.gen).as_bytes());
-            }
+        // The subsection starts at the free object zero.
+        let size = offsets.len() + 1;
+        out.extend_from_slice(format!("xref\n0 {size}\n").as_bytes());
+        out.extend_from_slice(b"0000000000 65535 f\n");
+        for (oid, offset) in &offsets {
+            let object = &document.objects[oid];
+            out.extend_from_slice(format!("{offset:010} {:05} n\n", object.gen).as_bytes());
         }
         out.extend_from_slice(b"trailer\n");
         let trailer = document.trailer.clone().unwrap_or_else(|| {
-            Value::Dictionary(vec![(
-                Value::name(b"Size"),
-                Value::Integer(offsets.len() as i64),
-            )])
+            Value::Dictionary(vec![(Value::name(b"Size"), Value::Integer(size as i64))])
         });
         out.extend(crate::serialize(&trailer).unwrap_or_default());
         out.extend_from_slice(b"\nstartxref\n");
@@ -1033,6 +1029,18 @@ mod tests {
         let document = Source::parse(shifted.as_bytes()).unwrap();
         assert_eq!(document.objects.len(), 3);
         assert_eq!(document.xref.unwrap().entries.len(), 4);
+    }
+
+    #[test]
+    fn a_generated_trailer_counts_the_free_entry() {
+        let mut document = Source::parse(&minimal_pdf()).unwrap();
+        document.trailer = None;
+        let rebuilt = Source::to_bytes(&document);
+        let reparsed = Source::parse(&rebuilt).unwrap();
+        assert_eq!(
+            reparsed.trailer.unwrap().get(b"Size"),
+            Some(&Value::Integer(4))
+        );
     }
 
     #[test]
