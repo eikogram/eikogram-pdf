@@ -126,20 +126,32 @@ impl Source {
         }
         let xref_position = out.len();
         out.extend_from_slice(b"xref\n");
+        // The subsection covers 0..=max object number, so every object has
+        // an entry; numbers with no object are free entries.
+        let size = offsets
+            .iter()
+            .map(|(oid, _)| *oid)
+            .max()
+            .map_or(0, |max| max.max(0) + 1);
         if !offsets.is_empty() {
-            out.extend_from_slice(format!("0 {}\n", offsets.len()).as_bytes());
-            out.extend_from_slice(b"0000000000 65535 f\n");
-            for (oid, offset) in &offsets {
-                let object = &document.objects[oid];
-                out.extend_from_slice(format!("{offset:010} {:05} n\n", object.gen).as_bytes());
+            let by_oid: std::collections::HashMap<i64, usize> = offsets.iter().copied().collect();
+            out.extend_from_slice(format!("0 {size}\n").as_bytes());
+            out.extend_from_slice(b"0000000000 65535 f \n");
+            for oid in 1..size {
+                match by_oid.get(&oid) {
+                    Some(offset) => {
+                        let object = &document.objects[&oid];
+                        out.extend_from_slice(
+                            format!("{offset:010} {:05} n \n", object.gen).as_bytes(),
+                        );
+                    }
+                    None => out.extend_from_slice(b"0000000000 00000 f \n"),
+                }
             }
         }
         out.extend_from_slice(b"trailer\n");
         let trailer = document.trailer.clone().unwrap_or_else(|| {
-            Value::Dictionary(vec![(
-                Value::name(b"Size"),
-                Value::Integer(offsets.len() as i64),
-            )])
+            Value::Dictionary(vec![(Value::name(b"Size"), Value::Integer(size))])
         });
         out.extend(crate::serialize(&trailer).unwrap_or_default());
         out.extend_from_slice(b"\nstartxref\n");
@@ -1046,6 +1058,35 @@ mod tests {
             reparsed.object(1, 0).unwrap().value,
             document.object(1, 0).unwrap().value
         );
+    }
+
+    #[test]
+    fn to_bytes_xref_covers_every_object_number() {
+        let mut document = Document::default();
+        document.version = Some("1.4".to_string());
+        let bodies: [(i64, &[u8]); 4] = [
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            (3, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
+            (4, b"<< /Length 0 >>"),
+        ];
+        let mut text = String::from("%PDF-1.4\n");
+        for (oid, body) in bodies {
+            text.push_str(&format!(
+                "{oid} 0 obj\n{}\nendobj\n",
+                String::from_utf8_lossy(body)
+            ));
+        }
+        let source = Source::parse_recovering(text.as_bytes()).unwrap();
+        document.objects = source.objects;
+        let bytes = Source::to_bytes(&document);
+        let written = String::from_utf8_lossy(&bytes).into_owned();
+        assert!(written.contains("xref\n0 5\n"), "{written}");
+        let reparsed = Source::parse(&bytes).unwrap();
+        assert_eq!(reparsed.objects.len(), 4);
+        for oid in 1..=4 {
+            assert!(reparsed.object(oid, 0).is_some(), "object {oid} unresolved");
+        }
     }
 
     /// A `/W [1 2 1]` cross-reference stream entry: type, 16-bit field 2,
