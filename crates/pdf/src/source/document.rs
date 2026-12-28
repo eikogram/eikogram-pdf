@@ -125,9 +125,10 @@ impl Source {
             }
         }
         let xref_position = out.len();
+        let xref_count = offsets.len() + 1; // Include the free entry for object zero.
         out.extend_from_slice(b"xref\n");
         if !offsets.is_empty() {
-            out.extend_from_slice(format!("0 {}\n", offsets.len()).as_bytes());
+            out.extend_from_slice(format!("0 {xref_count}\n").as_bytes());
             out.extend_from_slice(b"0000000000 65535 f\n");
             for (oid, offset) in &offsets {
                 let object = &document.objects[oid];
@@ -138,7 +139,7 @@ impl Source {
         let trailer = document.trailer.clone().unwrap_or_else(|| {
             Value::Dictionary(vec![(
                 Value::name(b"Size"),
-                Value::Integer(offsets.len() as i64),
+                Value::Integer(xref_count as i64),
             )])
         });
         out.extend(crate::serialize(&trailer).unwrap_or_default());

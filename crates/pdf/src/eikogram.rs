@@ -3669,6 +3669,41 @@ mod tests {
     }
 
     #[test]
+    fn drawing_xref_counts_object_zero_and_resolves_the_final_content_stream() {
+        let document = build_document("0 0 100 50 re S", dict(vec![]));
+        let projected = document_to_drawing(&document).unwrap();
+        let lowered = drawing_to_document(&projected.drawing).unwrap();
+        let bytes = crate::to_bytes(&lowered.document);
+
+        // The parser can scan past the declared count. A strict reader stops there.
+        let pdf = std::str::from_utf8(&bytes).unwrap();
+        let (_, table) = pdf.split_once("\nxref\n").unwrap();
+        let mut lines = table.lines();
+        assert_eq!(lines.next(), Some("0 5"));
+        assert_eq!(lines.next().unwrap().trim_end(), "0000000000 65535 f");
+        let last = lines.nth(3).unwrap();
+        assert_eq!(lines.next(), Some("trailer"));
+        let offset = last.split_once(' ').unwrap().0.parse::<usize>().unwrap();
+        let parsed = crate::parse(&bytes).unwrap();
+        assert_eq!(
+            parsed.trailer.as_ref().unwrap().get(b"Size"),
+            Some(&Value::Integer(5))
+        );
+        let page = parsed.page(0).unwrap();
+        let mut parser = crate::Parser::new(crate::Tokenizer::at(&bytes, offset));
+        let (oid, gen, stream) = parser.parse_indirect_object().unwrap().unwrap();
+        assert_eq!(
+            page.dict().get(b"Contents"),
+            Some(&Value::Reference { oid, gen })
+        );
+        assert_eq!(page.content_streams(), vec![&stream]);
+        assert_eq!(
+            page.content_bytes().unwrap(),
+            lowered.document.page(0).unwrap().content_bytes().unwrap()
+        );
+    }
+
+    #[test]
     fn lowering_a_drawing_round_trips_through_serialized_pdf() {
         let document = build_document(
             "0 0 100 50 re S BT /F1 12 Tf 10 20 Td (Hi) Tj ET",
