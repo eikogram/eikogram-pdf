@@ -25,6 +25,24 @@ numbers where malformed number-ish text becomes a keyword, and the
 `true`/`false`/`null` keywords as their own tokens. The error taxonomy
 mirrors `Pdfrb::Error` and its subclasses.
 
+## Verify the Claricle writer update
+
+The first patch with the corrected cross-reference count is `0.1.2`.
+Run the rectangle-and-line regression against that exact package before
+publishing it:
+
+[source,shell]
+----
+cargo test -p eikogram-pdf@0.1.2 --lib eikogram::tests::drawing_xref_includes_the_free_entry_and_page_content_stream -- --exact
+----
+
+After merge, a crate owner dispatches `release.yml` on the merged revision.
+Once crates.io lists the patch, set Claricle's `eikogram-pdf` requirement
+to `"0.1.2"`, refresh its lockfile and rebuild the native library.
+Check that Lens resolves the page content stream in the EMF, EPS and PS
+`rect_and_line` conversions and that each conversion produces identical
+bytes across two runs.
+
 ## What this crate does today
 
 - Reads the `%PDF-m.n` header (with up to a kilobyte of leading garbage,
