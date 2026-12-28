@@ -1096,8 +1096,10 @@ mod tests {
 
     #[test]
     fn to_bytes_xref_covers_every_object_number() {
-        let mut document = Document::default();
-        document.version = Some("1.4".to_string());
+        let mut document = Document {
+            version: Some("1.4".to_string()),
+            ..Document::default()
+        };
         let bodies: [(i64, &[u8]); 4] = [
             (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
             (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
@@ -1178,8 +1180,10 @@ mod tests {
     }
 
     fn document_with_oids(oids: &[i64]) -> Document {
-        let mut document = Document::default();
-        document.version = Some("1.4".to_string());
+        let mut document = Document {
+            version: Some("1.4".to_string()),
+            ..Document::default()
+        };
         let mut text = String::from("%PDF-1.4\n");
         for oid in oids.iter().filter(|oid| **oid > 0 && **oid < 1_000_000) {
             text.push_str(&format!("{oid} 0 obj\n<< /N {oid} >>\nendobj\n"));
