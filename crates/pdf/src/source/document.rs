@@ -126,26 +126,39 @@ impl Source {
         }
         let xref_position = out.len();
         out.extend_from_slice(b"xref\n");
-        // The subsection covers 0..=max object number, so every object has
-        // an entry; numbers with no object are free entries.
+        // One subsection per run of consecutive object numbers, so the table
+        // grows with the object count, never with the largest object number.
+        // The first run starts at 0 (the free head entry) when it begins at 1.
         let size = offsets
-            .iter()
-            .map(|(oid, _)| *oid)
-            .max()
-            .map_or(0, |max| max.max(0) + 1);
+            .last()
+            .map_or(0, |(max, _)| max.checked_add(1).unwrap_or(i64::MAX));
         if !offsets.is_empty() {
-            let by_oid: std::collections::HashMap<i64, usize> = offsets.iter().copied().collect();
-            out.extend_from_slice(format!("0 {size}\n").as_bytes());
-            out.extend_from_slice(b"0000000000 65535 f \n");
-            for oid in 1..size {
-                match by_oid.get(&oid) {
-                    Some(offset) => {
-                        let object = &document.objects[&oid];
-                        out.extend_from_slice(
-                            format!("{offset:010} {:05} n \n", object.gen).as_bytes(),
-                        );
+            let mut runs: Vec<Vec<(i64, usize)>> = Vec::new();
+            for entry in &offsets {
+                match runs.last_mut() {
+                    Some(run) if run.last().and_then(|(o, _)| o.checked_add(1)) == Some(entry.0) => {
+                        run.push(*entry)
                     }
-                    None => out.extend_from_slice(b"0000000000 00000 f \n"),
+                    _ => runs.push(vec![*entry]),
+                }
+            }
+            let head_joins_first = runs[0][0].0 == 1;
+            if !head_joins_first {
+                out.extend_from_slice(b"0 1\n0000000000 65535 f \n");
+            }
+            for (index, run) in runs.iter().enumerate() {
+                let joined = index == 0 && head_joins_first;
+                let start = if joined { 0 } else { run[0].0 };
+                let count = run.len() + usize::from(joined);
+                out.extend_from_slice(format!("{start} {count}\n").as_bytes());
+                if joined {
+                    out.extend_from_slice(b"0000000000 65535 f \n");
+                }
+                for (oid, offset) in run {
+                    let object = &document.objects[oid];
+                    out.extend_from_slice(
+                        format!("{offset:010} {:05} n \n", object.gen).as_bytes(),
+                    );
                 }
             }
         }
@@ -161,7 +174,14 @@ impl Source {
 }
 
 fn sorted_object_numbers(document: &Document) -> Vec<i64> {
-    let mut numbers: Vec<i64> = document.objects.keys().copied().collect();
+    // Object 0 is the free head entry and negative numbers cannot be
+    // addressed by an xref entry, so neither is written.
+    let mut numbers: Vec<i64> = document
+        .objects
+        .keys()
+        .copied()
+        .filter(|oid| *oid > 0)
+        .collect();
     numbers.sort_unstable();
     numbers
 }
@@ -1084,8 +1104,100 @@ mod tests {
         assert!(written.contains("xref\n0 5\n"), "{written}");
         let reparsed = Source::parse(&bytes).unwrap();
         assert_eq!(reparsed.objects.len(), 4);
+        let table = written_xref(&bytes);
         for oid in 1..=4 {
             assert!(reparsed.object(oid, 0).is_some(), "object {oid} unresolved");
+            assert_entry_points_at_header(&bytes, &table, oid);
+        }
+    }
+
+    /// Every `(oid -> (offset, in_use))` entry of the classic xref table
+    /// the `startxref` of `bytes` points at, parsed strictly: each entry
+    /// must be exactly 20 bytes.
+    fn written_xref(bytes: &[u8]) -> std::collections::HashMap<i64, (usize, bool)> {
+        let text = std::str::from_utf8(bytes).unwrap();
+        let start: usize = text
+            .rsplit("startxref\n")
+            .next()
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut rest = bytes[start..].strip_prefix(b"xref\n").unwrap();
+        let mut table = std::collections::HashMap::new();
+        while !rest.starts_with(b"trailer") {
+            let line_end = rest.iter().position(|b| *b == b'\n').unwrap();
+            let header = std::str::from_utf8(&rest[..line_end]).unwrap();
+            let (first, count) = header.split_once(' ').unwrap();
+            let (first, count): (i64, usize) = (first.parse().unwrap(), count.parse().unwrap());
+            rest = &rest[line_end + 1..];
+            for index in 0..count {
+                let entry = std::str::from_utf8(&rest[..20]).unwrap();
+                assert_eq!(&entry[10..11], " ");
+                assert_eq!(&entry[16..17], " ");
+                assert_eq!(&entry[18..20], " \n", "entry is not 20 bytes: {entry:?}");
+                let in_use = &entry[17..18] == "n";
+                table.insert(first + index as i64, (entry[..10].parse().unwrap(), in_use));
+                rest = &rest[20..];
+            }
+        }
+        table
+    }
+
+    /// Object `oid` has an in-use entry whose offset is its `N 0 obj` header.
+    fn assert_entry_points_at_header(
+        bytes: &[u8],
+        table: &std::collections::HashMap<i64, (usize, bool)>,
+        oid: i64,
+    ) {
+        let (offset, in_use) = *table.get(&oid).unwrap_or_else(|| panic!("no entry for {oid}"));
+        assert!(in_use, "entry for {oid} is free");
+        let header = format!("{oid} 0 obj");
+        assert!(bytes[offset..].starts_with(header.as_bytes()), "entry for {oid} is off");
+    }
+
+    fn document_with_oids(oids: &[i64]) -> Document {
+        let mut document = Document::default();
+        document.version = Some("1.4".to_string());
+        let mut text = String::from("%PDF-1.4\n");
+        for oid in oids.iter().filter(|oid| **oid > 0 && **oid < 1_000_000) {
+            text.push_str(&format!("{oid} 0 obj\n<< /N {oid} >>\nendobj\n"));
+        }
+        document.objects = Source::parse_recovering(text.as_bytes()).unwrap().objects;
+        for oid in oids.iter().filter(|oid| **oid >= 1_000_000) {
+            let template = document.objects.values().next().unwrap().clone();
+            let mut object = template;
+            object.oid = *oid;
+            document.objects.insert(*oid, object);
+        }
+        document
+    }
+
+    #[test]
+    fn to_bytes_xref_stays_small_for_a_huge_object_number() {
+        let huge = i64::MAX;
+        let document = document_with_oids(&[1, 2, huge]);
+        let bytes = Source::to_bytes(&document);
+        assert!(bytes.len() < 4096, "output grew to {} bytes", bytes.len());
+        let table = written_xref(&bytes);
+        assert_eq!(table.len(), 4);
+        assert_entry_points_at_header(&bytes, &table, 1);
+        assert_entry_points_at_header(&bytes, &table, 2);
+        assert_entry_points_at_header(&bytes, &table, huge);
+    }
+
+    #[test]
+    fn to_bytes_xref_uses_separate_subsections_for_gaps() {
+        let document = document_with_oids(&[3, 4, 9]);
+        let bytes = Source::to_bytes(&document);
+        let written = String::from_utf8_lossy(&bytes).into_owned();
+        assert!(written.contains("xref\n0 1\n"), "{written}");
+        let table = written_xref(&bytes);
+        assert_eq!(table.len(), 4);
+        for oid in [3, 4, 9] {
+            assert_entry_points_at_header(&bytes, &table, oid);
         }
     }
 
