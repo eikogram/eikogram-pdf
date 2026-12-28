@@ -3683,7 +3683,9 @@ mod tests {
         assert_eq!(lines.next().unwrap().trim_end(), "0000000000 65535 f");
         let last = lines.nth(3).unwrap();
         assert_eq!(lines.next(), Some("trailer"));
-        let offset = last.split_once(' ').unwrap().0.parse::<usize>().unwrap();
+        let (offset, status) = last.trim_end().split_once(' ').unwrap();
+        assert_eq!(status, "00000 n");
+        let offset = offset.parse::<usize>().unwrap();
         let parsed = crate::parse(&bytes).unwrap();
         assert_eq!(
             parsed.trailer.as_ref().unwrap().get(b"Size"),
@@ -3692,6 +3694,7 @@ mod tests {
         let page = parsed.page(0).unwrap();
         let mut parser = crate::Parser::new(crate::Tokenizer::at(&bytes, offset));
         let (oid, gen, stream) = parser.parse_indirect_object().unwrap().unwrap();
+        assert_eq!((oid, gen), (4, 0));
         assert_eq!(
             page.dict().get(b"Contents"),
             Some(&Value::Reference { oid, gen })
