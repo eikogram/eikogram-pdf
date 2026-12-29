@@ -172,6 +172,7 @@ fn paint_key(paint: &PathPaint) -> String {
             FillStyle::Solid { color } => format!("solid:{:?}", color),
             FillStyle::PatternRef { id } => format!("pattern:{id}"),
             FillStyle::HatchRef { id } => format!("hatch:{id}"),
+            FillStyle::Gradient(_) => "gradient".to_string(),
         },
     };
     let stroke = match &paint.stroke {
@@ -182,8 +183,9 @@ fn paint_key(paint: &PathPaint) -> String {
             dash,
             cap,
             join,
+            opacity,
         }) => format!(
-            "solid:{:?}:{}:{:?}:{:?}:{:?}",
+            "solid:{:?}:{}:{:?}:{:?}:{:?}:{}",
             color,
             width_key(width),
             dash.as_ref().map(|dash| dash
@@ -192,14 +194,15 @@ fn paint_key(paint: &PathPaint) -> String {
                 .map(|value| quantized(*value))
                 .collect::<Vec<_>>()),
             cap,
-            join
+            join,
+            opacity
         ),
         Some(Stroke::NoneWithZeroWidth) => "none-zero".to_string(),
         Some(Stroke::FromFill { color }) => format!("from-fill:{color:?}"),
     };
     format!(
-        "fill={fill};stroke={stroke};clip={:?};sff={}",
-        paint.clip, paint.stroke_from_fill
+        "fill={fill};stroke={stroke};clip={:?};sff={};opacity={}",
+        paint.clip, paint.stroke_from_fill, paint.opacity
     )
 }
 

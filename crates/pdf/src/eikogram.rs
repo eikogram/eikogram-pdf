@@ -56,6 +56,7 @@
 //! Stable loss codes emitted by the drawing-to-PDF direction include:
 //! `shape-approximated` (ellipse / rounded rect as cubic Béziers),
 //! `arc-approximated`, `fill-pattern-unsupported`, `hatch-pattern-unsupported`,
+//! `gradient-fill-unsupported`, `paint-opacity-unsupported`,
 //! `stroke-none-with-zero-width`, `clip-missing`, `clip-reset-unsupported`,
 //! `clip-from-path-unsupported`, `image-png-unsupported`,
 //! `image-jpeg-unreadable`, `text-style`, `text-anchor`, `text-baseline`,
@@ -824,7 +825,19 @@ impl Lowerer {
 
     fn emit_paint(&mut self, paint: &PathPaint) -> &'static str {
         let mut fill_color: Option<Color> = None;
+        if paint.opacity != ::eikogram::PathPaint::OPAQUE {
+            self.loss.push(
+                "paint-opacity-unsupported",
+                "run opacity is not lowered to a PDF ExtGState; the run is painted opaque",
+            );
+        }
         if let Some(fill) = &paint.fill {
+            if fill.opacity != ::eikogram::PathPaint::OPAQUE {
+                self.loss.push(
+                    "paint-opacity-unsupported",
+                    "fill opacity is not lowered to a PDF ExtGState; the fill is painted opaque",
+                );
+            }
             match &fill.style {
                 FillStyle::None => {}
                 FillStyle::Solid { color } => fill_color = Some(*color),
@@ -835,6 +848,10 @@ impl Lowerer {
                 FillStyle::HatchRef { id } => self.loss.push(
                     "hatch-pattern-unsupported",
                     format!("a hatch fill reference ({id}) is not lowered to a PDF pattern"),
+                ),
+                FillStyle::Gradient(_) => self.loss.push(
+                    "gradient-fill-unsupported",
+                    "a gradient fill is not lowered to a PDF shading pattern",
                 ),
             }
         }
@@ -855,7 +872,14 @@ impl Lowerer {
                     dash,
                     cap,
                     join,
+                    opacity,
                 } => {
+                    if *opacity != ::eikogram::PathPaint::OPAQUE {
+                        self.loss.push(
+                            "paint-opacity-unsupported",
+                            "stroke opacity is not lowered to a PDF ExtGState; the stroke is painted opaque",
+                        );
+                    }
                     let width = match width {
                         Width::Scaled(value) => *value,
                         Width::OnePixel | Width::OneLegacy => 1.0,
@@ -2349,6 +2373,7 @@ impl<'a> Projector<'a> {
             stroke: None,
             clip: self.state.clip,
             stroke_from_fill: false,
+            opacity: 1.0,
         };
         if fill {
             match self.state.fill.resolve() {
@@ -2389,6 +2414,7 @@ impl<'a> Projector<'a> {
                         dash,
                         cap: Some(cap),
                         join: Some(join),
+                        opacity: 1.0,
                     });
                 }
                 None => self.loss.push(
@@ -2792,6 +2818,7 @@ impl<'a> Projector<'a> {
             stroke: None,
             clip: self.state.clip,
             stroke_from_fill: false,
+            opacity: 1.0,
         };
         let draw = Draw {
             paint,
@@ -2973,6 +3000,7 @@ impl<'a> Projector<'a> {
             stroke: None,
             clip: self.state.clip,
             stroke_from_fill: false,
+            opacity: 1.0,
         };
         self.items.push(Item::Draw(Draw {
             paint,
@@ -3110,6 +3138,7 @@ impl<'a> Projector<'a> {
             stroke: None,
             clip: self.state.clip,
             stroke_from_fill: false,
+            opacity: 1.0,
         };
         self.items.push(Item::Draw(Draw {
             paint,
@@ -3522,10 +3551,12 @@ mod tests {
             dash,
             cap,
             join,
+            opacity,
         }) = &draw.paint.stroke
         else {
             panic!("expected a solid stroke");
         };
+        assert_eq!(*opacity, 1.0);
         assert_eq!(*color, Color::new(0, 0, 0));
         assert!(matches!(width, Width::Scaled(value) if close(*value, 1.0)));
         assert!(dash.is_none());
@@ -3964,6 +3995,7 @@ mod tests {
                 stroke: None,
                 clip: None,
                 stroke_from_fill: false,
+                opacity: 1.0,
             },
             ..Draw::default()
         }));
@@ -3977,5 +4009,74 @@ mod tests {
             panic!("expected an approximated ellipse path");
         };
         assert!(path.geometry.segments.len() >= 5);
+    }
+
+    fn drawing_with(paint: PathPaint) -> Drawing {
+        let mut drawing = Drawing::new(Canvas {
+            width: 100.0,
+            height: 100.0,
+            preamble: Preamble { tx: 0.0, ty: 0.0 },
+            degenerate_y_repair: false,
+            alias_namespace: false,
+            scale: 1,
+        });
+        drawing.items.push(Item::Draw(Draw {
+            body: DrawBody::Shape(ShapeDraw {
+                kind: ShapeKind::Rect {
+                    x: 10.0,
+                    y: 10.0,
+                    width: 20.0,
+                    height: 20.0,
+                },
+            }),
+            paint,
+            ..Draw::default()
+        }));
+        drawing
+    }
+
+    #[test]
+    fn a_gradient_fill_answers_gradient_fill_unsupported() {
+        let gradient = eikogram::Gradient::linear(
+            eikogram::GradientPoint::new(0.0, 0.0),
+            eikogram::GradientPoint::new(1.0, 0.0),
+            vec![
+                eikogram::GradientStop::opaque(0.0, Color::new(255, 0, 0)),
+                eikogram::GradientStop::opaque(1.0, Color::new(0, 0, 255)),
+            ],
+        );
+        let paint = PathPaint {
+            fill: Some(Fill::gradient(gradient)),
+            ..PathPaint::default()
+        };
+        let lowered = drawing_to_document(&drawing_with(paint)).unwrap();
+        let codes = loss_codes(&lowered.loss);
+        assert!(codes.contains(&"gradient-fill-unsupported"), "{codes:?}");
+    }
+
+    #[test]
+    fn paint_opacity_is_reported_as_unsupported() {
+        let paint = PathPaint {
+            fill: Some(Fill::solid(Color::new(1, 2, 3)).with_opacity(0.5)),
+            stroke: Some(Stroke::Solid {
+                color: Color::new(0, 0, 0),
+                width: Width::Scaled(1.0),
+                dash: None,
+                cap: None,
+                join: None,
+                opacity: 0.25,
+            }),
+            clip: None,
+            stroke_from_fill: false,
+            opacity: 0.5,
+        };
+        let lowered = drawing_to_document(&drawing_with(paint)).unwrap();
+        let count = lowered
+            .loss
+            .entries()
+            .iter()
+            .filter(|entry| entry.code == "paint-opacity-unsupported")
+            .count();
+        assert_eq!(count, 3, "{}", lowered.loss);
     }
 }

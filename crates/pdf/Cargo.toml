@@ -9,7 +9,9 @@ repository.workspace = true
 
 [dependencies]
 aes = "0.8"
-eikogram = "0.1.0"
+# The gradient/opacity paint vocabulary of the super-model
+# (eikogram/eikogram-svg-ruby#178, #200).
+eikogram = { version = "0.1.2", features = ["gradients"] }
 flate2 = "1"
 fontisan = { git = "https://github.com/fontist/fontisan-rs", rev = "47a355fb2f5df43b5b586eebeba22441e2be7616", version = "0.1.0" }
 getrandom = "0.3"
