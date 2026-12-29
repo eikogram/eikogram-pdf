@@ -35,6 +35,12 @@ bytes, `validate_document` a parsed `eikogram_pdf::Document`; neither
 modifies the document. `eikogram-pdf`'s `conformance` module and its API
 remain unchanged.
 
+The crate builds against the published `eikogram-pdf` 0.1.1 release (the
+conformance module is identical to the unreleased 0.1.2 in this workspace):
+0.1.2 enables the eikogram `gradients` feature, which the published
+eikogram-svg / eikogram-emf / eikogram-cgm / eikogram-postscript crates
+consumed by the `claricle` hub cannot compile with yet.
+
 ## Development
 
 ```sh

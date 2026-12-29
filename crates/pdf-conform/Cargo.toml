@@ -8,7 +8,12 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-eikogram-pdf = { path = "../pdf", version = "0.1.2" }
+# Built against the published format crate: the unreleased 0.1.2 on main
+# enables the eikogram `gradients` feature, which the published
+# eikogram-svg / eikogram-emf / eikogram-cgm / eikogram-postscript crates
+# consumed by the claricle hub cannot compile with yet. The conformance
+# module is identical in 0.1.1.
+eikogram-pdf = "0.1.1"
 # The diagnostics-v1 report model (claricle/claricle#172); replaced by the
 # workspace path copy in the claricle hub through [patch].
 lens-core = { git = "https://github.com/eikogram/eikogram-svg-ruby", rev = "50327d19a4a77689d70306ca3e4a0a80c0892916", version = "0.1.0" }
