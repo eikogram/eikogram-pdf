@@ -14,8 +14,13 @@
 //! ([`::eikogram::ToDrawing`]) and a drawing lowers back onto a PDF document
 //! ([`::eikogram::FromDrawing`]). The Arlington-driven typed `Type::*` layer
 //! and the writer remain follow-up slices.
+//!
+//! The conformance lens lives in [`conform`]: it runs the [`conformance`]
+//! profiles and renders the findings as a diagnostics-v1 report from
+//! [`::eikogram::diagnostics`].
 
 pub mod arlington;
+pub mod conform;
 pub mod conformance;
 pub mod content;
 pub mod eikogram;

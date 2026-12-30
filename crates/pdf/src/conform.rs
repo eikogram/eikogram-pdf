@@ -1,12 +1,27 @@
-//! # eikogram-pdf-conform — the PDF conformance lens
+//! # The PDF conformance lens
 //!
-//! The standalone conformance lens for PDF (claricle/claricle#172): it runs
-//! the [`eikogram_pdf::conformance`] profiles over a PDF document and
-//! renders the findings as a claricle/lens_core diagnostics-v1
-//! [`Report`], the same model the Ruby `eikogram-pdf-conform` gem returns.
+//! The conformance lens for PDF (claricle/claricle#172): it runs the
+//! [`crate::conformance`] profiles over a PDF document and renders the
+//! findings as a diagnostics-v1 [`Report`] from [`eikogram::diagnostics`],
+//! the same model the Ruby `eikogram-pdf-conform` gem returns.
 //!
 //! The lens is a read-only view over the document: it accepts PDF bytes or
 //! a parsed [`Document`] and never modifies the document.
+//!
+//! ```no_run
+//! # fn run() -> Result<(), eikogram_pdf::conform::Error> {
+//! # let pdf_bytes: &[u8] = &[];
+//! let report = eikogram_pdf::conform::validate(pdf_bytes, Some("pdfa4"))?;
+//! assert_eq!(report.profile.id, "pdf-a-4");
+//! for diagnostic in report.diagnostics() {
+//!     println!(
+//!         "{} {}: {}",
+//!         diagnostic.severity, diagnostic.requirement_id, diagnostic.message
+//!     );
+//! }
+//! # Ok(())
+//! # }
+//! ```
 //!
 //! ## Profiles
 //!
@@ -18,22 +33,19 @@
 //! | `structural` (default) | `structural` | well-formedness only |
 //!
 //! A profile is accepted by its argument name (`pdfa4`) or its report id
-//! (`pdf-a-4`). Each diagnostic carries the rule code as `kind` and its
-//! requirement id `pdf.<code>` (for example `PDFA4-004` /
-//! `pdf.PDFA4-004`), the profile family's standard as its citation, and
-//! the rule id in `context`.
+//! (`pdf-a-4`). `validate(bytes, None)` runs the structural default lens:
+//! the bytes must parse, and no conformance profile is claimed. Each
+//! diagnostic carries the rule code as `kind` and its requirement id
+//! `pdf.<code>` (for example `PDFA4-004` / `pdf.PDFA4-004`), the profile
+//! family's standard as its citation, and the rule id in `context`.
 
 use std::fmt;
 
-use eikogram_pdf::conformance;
-use eikogram_pdf::Document;
-use lens_core::{Citation, Diagnostic, Producer, Profile, Report, Severity};
+use crate::{conformance, Document};
+use eikogram::diagnostics::{Citation, Diagnostic, Producer, Profile, Report, Severity};
 
 /// The producer name reported by this lens.
-pub const PRODUCER_NAME: &str = "eikogram-pdf-conform";
-
-/// The lens crate version, reported as the producer version.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const PRODUCER_NAME: &str = "eikogram-pdf";
 
 /// The default lens: parse well-formedness only, no conformance profile.
 pub const DEFAULT_PROFILE: &str = "structural";
@@ -153,7 +165,7 @@ impl std::error::Error for Error {}
 /// and [`Error::UnknownProfile`] for a profile the lens does not define.
 pub fn validate(bytes: &[u8], profile: Option<&str>) -> Result<Report, Error> {
     let selected = select(profile)?;
-    let document = eikogram_pdf::parse(bytes).map_err(|error| Error::Decode(error.to_string()))?;
+    let document = crate::parse(bytes).map_err(|error| Error::Decode(error.to_string()))?;
     Ok(report(&document, selected))
 }
 
@@ -184,7 +196,7 @@ fn select(selected: Option<&str>) -> Result<Option<&'static ProfileSpec>, Error>
 fn report(document: &Document, selected: Option<&ProfileSpec>) -> Report {
     let Some(spec) = selected else {
         return Report::new(
-            Producer::new(PRODUCER_NAME, VERSION),
+            Producer::new(PRODUCER_NAME, env!("CARGO_PKG_VERSION")),
             Profile::new(DEFAULT_PROFILE, Vec::new()),
             Vec::new(),
         );
@@ -204,7 +216,7 @@ fn report(document: &Document, selected: Option<&ProfileSpec>) -> Report {
         })
         .collect();
     Report::new(
-        Producer::new(PRODUCER_NAME, VERSION),
+        Producer::new(PRODUCER_NAME, env!("CARGO_PKG_VERSION")),
         Profile::new(spec.id, citations),
         diagnostics,
     )
