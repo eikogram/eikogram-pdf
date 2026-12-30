@@ -172,6 +172,7 @@ fn paint_key(paint: &PathPaint) -> String {
             FillStyle::Solid { color } => format!("solid:{:?}", color),
             FillStyle::PatternRef { id } => format!("pattern:{id}"),
             FillStyle::HatchRef { id } => format!("hatch:{id}"),
+            #[cfg(feature = "gradients")]
             FillStyle::Gradient(_) => "gradient".to_string(),
         },
     };
@@ -183,26 +184,35 @@ fn paint_key(paint: &PathPaint) -> String {
             dash,
             cap,
             join,
+            #[cfg(feature = "gradients")]
             opacity,
-        }) => format!(
-            "solid:{:?}:{}:{:?}:{:?}:{:?}:{}",
-            color,
-            width_key(width),
-            dash.as_ref().map(|dash| dash
-                .0
-                .iter()
-                .map(|value| quantized(*value))
-                .collect::<Vec<_>>()),
-            cap,
-            join,
-            opacity
-        ),
+        }) => {
+            #[cfg(not(feature = "gradients"))]
+            let opacity = 1.0;
+            format!(
+                "solid:{:?}:{}:{:?}:{:?}:{:?}:{}",
+                color,
+                width_key(width),
+                dash.as_ref().map(|dash| dash
+                    .0
+                    .iter()
+                    .map(|value| quantized(*value))
+                    .collect::<Vec<_>>()),
+                cap,
+                join,
+                opacity
+            )
+        }
         Some(Stroke::NoneWithZeroWidth) => "none-zero".to_string(),
         Some(Stroke::FromFill { color }) => format!("from-fill:{color:?}"),
     };
+    #[cfg(feature = "gradients")]
+    let opacity = paint.opacity;
+    #[cfg(not(feature = "gradients"))]
+    let opacity = 1.0;
     format!(
         "fill={fill};stroke={stroke};clip={:?};sff={};opacity={}",
-        paint.clip, paint.stroke_from_fill, paint.opacity
+        paint.clip, paint.stroke_from_fill, opacity
     )
 }
 

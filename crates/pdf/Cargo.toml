@@ -7,11 +7,19 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# The gradient/alpha paint vocabulary of the super-model
+# (eikogram/eikogram-svg-ruby#178, #200). Opt-in until the coordinated
+# format-crate wave: the published eikogram-svg / eikogram-emf /
+# eikogram-cgm / eikogram-postscript crates match the 0.1.x vocabulary
+# exhaustively and cannot compile against it yet.
+gradients = ["eikogram/gradients"]
+
 [dependencies]
 aes = "0.8"
-# The gradient/opacity paint vocabulary of the super-model
-# (eikogram/eikogram-svg-ruby#178, #200).
-eikogram = { version = "0.1.2", features = ["gradients"] }
+# The diagnostics-v1 report model (`eikogram::diagnostics`) backs the
+# `conform` conformance lens.
+eikogram = { version = "0.1.3", features = ["diagnostics"] }
 flate2 = "1"
 fontisan = { git = "https://github.com/fontist/fontisan-rs", rev = "47a355fb2f5df43b5b586eebeba22441e2be7616", version = "0.1.0" }
 getrandom = "0.3"

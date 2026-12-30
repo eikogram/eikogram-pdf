@@ -13,6 +13,7 @@ PDF slice of the eikogram program, and it mirrors pdfrb's layered design:
 | Page | `/Pages` tree walk, inherited attributes, content streams | `page::Page`
 | Content | content-stream operators and inline images | `content::parse_content`
 | Eikogram | PDF page ⇄ Eikogram Drawing Model | `eikogram` (`ToDrawing` / `FromDrawing`)
+| Conformance | conformance profiles, diagnostics-v1 report lens | `conformance`, `conform`
 | Serializer | model → PDF bytes (COS values) | `serializer`
 |===
 
@@ -79,6 +80,69 @@ bytes across two runs.
   extraction and CFF subsetting come from the `fontisan` crate.
 - Rejects malformed structure with typed errors that name the cause and
   the byte position; no input causes a panic.
+- Runs the conformance profiles (`conformance`) and renders their findings
+  as a diagnostics-v1 report (`conform`): PDF/A-4, PDF/UA-2, WTPDF 1.0, and
+  the structural default. The lens is the Rust conformance lens folded into
+  this crate (it was the standalone `eikogram-pdf-conform` crate); the report
+  model is `eikogram::diagnostics`.
+
+== Conformance lens
+
+The `conform` module is the PDF conformance lens (claricle/claricle#172): it
+runs the `conformance` profiles over a PDF document and renders the findings
+as a diagnostics-v1 `Report` from the `eikogram::diagnostics` model (the same
+wire format the Ruby `eikogram-pdf-conform` gem returns).
+
+[source,rust]
+----
+let report = eikogram_pdf::conform::validate(&pdf_bytes, Some("pdfa4"))?;
+assert_eq!(report.profile.id, "pdf-a-4");
+for diagnostic in report.diagnostics() {
+    println!(
+        "{} {}: {}",
+        diagnostic.severity, diagnostic.requirement_id, diagnostic.message
+    );
+}
+----
+
+[cols=",,", options="header"]
+|===
+| Profile argument | Report id | Standard
+| `pdfa4` | `pdf-a-4` | PDF/A-4 (ISO 19005-4:2020)
+| `pdfua2` | `pdf-ua-2` | PDF/UA-2 (ISO 14289-2:2024)
+| `wtpdf` | `wtpdf-1-0` | WTPDF 1.0 (Well-Tagged PDF)
+| `structural` (default) | `structural` | well-formedness only
+|===
+
+A profile is accepted by its argument name (`pdfa4`) or its report id
+(`pdf-a-4`). `validate(bytes, None)` runs the structural default lens: the
+bytes must parse, and no conformance profile is claimed. Each diagnostic
+carries the rule code as `kind` and its requirement id `pdf.<code>` (for
+example `PDFA4-004` / `pdf.PDFA4-004`), the profile family's standard as its
+citation, and the rule id in `context`.
+
+The lens is a read-only view over the document: `validate` accepts PDF bytes,
+`validate_document` a parsed `Document`; neither modifies the document. The
+report's producer is `eikogram-pdf` at the crate version. The `eikogram-pdf`
+`conformance` module and its API remain unchanged.
+
+== Features
+
+`eikogram`'s diagnostics-v1 report model (`eikogram::diagnostics`) is always
+enabled for the `conform` lens.
+
+The `gradients` feature (`gradients = ["eikogram/gradients"]`) opts into the
+gradient/alpha paint vocabulary of the `eikogram` super-model
+(eikogram/eikogram-svg-ruby#178): gradient fills, paint opacity, and their
+lowering losses. It is off by default because the published `eikogram-svg` /
+`eikogram-emf` / `eikogram-cgm` / `eikogram-postscript` crates match the
+0.1.x paint vocabulary exhaustively and cannot compile against it until the
+coordinated format-crate wave lands.
+
+[source,shell]
+----
+cargo test -p eikogram-pdf --features gradients
+----
 
 ## What this crate does not do yet
 

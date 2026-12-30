@@ -1,10 +1,10 @@
 //! The PDF conformance lens: diagnostics-v1 reports over the
 //! eikogram-pdf conformance profiles.
 
+use eikogram::diagnostics::Report;
+use eikogram_pdf::conform::{validate, validate_document, Error, PROFILES};
 use eikogram_pdf::model::{Document, Object, Value};
 use eikogram_pdf::writer::{self, Conformance, PdfA4Level};
-use eikogram_pdf_conform::{validate, validate_document, Error, PROFILES};
-use lens_core::Report;
 
 fn minimal_document() -> Document {
     let mut document = Document::default();
@@ -72,7 +72,7 @@ fn conformant_pdfa4_produces_a_valid_diagnostics_v1_report() {
     let report = validate(&conforming_pdfa4(), Some("pdfa4")).expect("lens runs");
     assert!(report.is_valid());
     assert!(report.diagnostics().is_empty());
-    assert_eq!(report.producer.name, "eikogram-pdf-conform");
+    assert_eq!(report.producer.name, "eikogram-pdf");
     assert_eq!(report.producer.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(report.profile.id, "pdf-a-4");
     assert_eq!(
@@ -105,7 +105,7 @@ fn plain_pdf_reports_the_missing_pdfa4_declarations() {
         .find(|diagnostic| diagnostic.code == "PDFA4-004")
         .expect("missing metadata diagnostic");
     assert_eq!(metadata.requirement_id, "pdf.PDFA4-004");
-    assert_eq!(metadata.severity, lens_core::Severity::Error);
+    assert_eq!(metadata.severity, eikogram::diagnostics::Severity::Error);
     assert_eq!(metadata.message, "a /Metadata XMP stream is required");
     assert_eq!(
         metadata.context.get("rule_id"),
@@ -125,7 +125,7 @@ fn report_json_has_the_diagnostics_v1_shape_and_round_trips() {
     assert!(json.ends_with("}\n"), "{json}");
     let value: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
     assert_eq!(value["schema_version"], 1);
-    assert_eq!(value["producer"]["name"], "eikogram-pdf-conform");
+    assert_eq!(value["producer"]["name"], "eikogram-pdf");
     assert_eq!(value["profile"]["id"], "pdf-a-4");
     assert_eq!(value["valid"], false);
     assert_eq!(
@@ -185,7 +185,7 @@ fn no_profile_runs_the_structural_default_lens() {
     assert!(report.is_valid());
     assert_eq!(report.profile.id, "structural");
     assert!(report.profile.citations.is_empty());
-    assert_eq!(report.producer.name, "eikogram-pdf-conform");
+    assert_eq!(report.producer.name, "eikogram-pdf");
     assert_eq!(
         report,
         validate(&plain_pdf(), Some("structural")).expect("explicit structural runs")
