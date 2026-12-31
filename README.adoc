@@ -135,7 +135,7 @@ The `gradients` feature (`gradients = ["eikogram/gradients"]`) opts into the
 gradient/alpha paint vocabulary of the `eikogram` super-model
 (eikogram/eikogram-svg-ruby#178): gradient fills, paint opacity, and their
 lowering losses. It is off by default because the published `eikogram-svg` /
-`eikogram-emf` / `eikogram-cgm` / `eikogram-postscript` crates match the
+`eikogram-emf` / `eikogram-cgm` / `eikogram-ps` crates match the
 0.1.x paint vocabulary exhaustively and cannot compile against it until the
 coordinated format-crate wave lands.
 

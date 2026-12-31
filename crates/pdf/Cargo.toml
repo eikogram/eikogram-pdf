@@ -11,7 +11,7 @@ repository.workspace = true
 # The gradient/alpha paint vocabulary of the super-model
 # (eikogram/eikogram-svg-ruby#178, #200). Opt-in until the coordinated
 # format-crate wave: the published eikogram-svg / eikogram-emf /
-# eikogram-cgm / eikogram-postscript crates match the 0.1.x vocabulary
+# eikogram-cgm / eikogram-ps crates match the 0.1.x vocabulary
 # exhaustively and cannot compile against it yet.
 gradients = ["eikogram/gradients"]
 
