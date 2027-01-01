@@ -15,7 +15,12 @@ forms.rs (from DesignCraft crates/pdf/src/forms.rs and forms/actions.rs),
 the colour conversion
 lane into a destination CMYK profile and the DefaultCMYK/DefaultRGB
 resource scopes in color.rs (from DesignCraft crates/pdf/src/color_out.rs
-and default_cmyk.rs), the PDF/X-1a:2003 preparation and flattening rules in
+and default_cmyk.rs), the placed-PDF page embedding and OCG import/merge
+rules in placed.rs (from DesignCraft crates/pdf/src/export/graphics.rs
+placed-PDF handling, export/pipeline.rs version relabel rules,
+optional_content.rs optional-content state rules and
+crates/render/src/pdf_layers.rs layer handling), the PDF/X-1a:2003
+preparation and flattening rules in
 pdfx1a.rs and the PDF/X-4, PDF/X-1a:2003 and PDF/A-2b writers and checks)
 and of the raster image
 pipeline (crates/pdf/src/images.rs: image XObject embedding, colour-space
