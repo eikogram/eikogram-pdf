@@ -17,13 +17,25 @@
 //!   trim rectangle and per-side bleed, the PDF/X box-nesting rules, and
 //!   applying boxes to a page.
 //! * [`marks`] — crop and bleed marks, registration targets, centre marks
-//!   (default and Japanese styles), and process/grey colour bars, drawn as
-//!   content-stream operators in the `/Separation /All` registration ink.
+//!   (default and Japanese styles), process/grey colour bars, and the typed
+//!   page-information (slug) line (`PageInfo`, `draw_page_info`,
+//!   `draw_marks_with_info`) drawn in registration or contrast ink with a
+//!   Helvetica font resource, clipped to the band outside the trim and
+//!   bleed. Mark geometry is drawn as content-stream operators in the
+//!   `/Separation /All` registration ink.
 //! * [`inks`] — `/Separation` and `/DeviceN` colour spaces with exact
-//!   linear tint transforms, axial shading dictionaries, and the
-//!   spot/process gradient ink planner (Separation for a single spot,
+//!   linear tint transforms, axial (`/ShadingType 2`) and radial
+//!   (`/ShadingType 3`) shading dictionaries over Type 3 stitching
+//!   functions, `/PatternType 2` shading-pattern dictionaries and page
+//!   pattern resources (`shading_pattern`, `set_page_shading_pattern`), and
+//!   the spot/process gradient ink planner (Separation for a single spot,
 //!   DeviceN with process colorants first for mixed inks and overprinting
 //!   process gradients).
+//! * [`forms`] — AcroForm forms: text, check box, combo/list choice and
+//!   push-button fields with widget annotations, `/AP /N` appearance
+//!   streams, the document `/AcroForm` (`/Fields`, `/DR`, `/DA`,
+//!   `/NeedAppearances`), and safe `/URI` / `/GoTo` actions (no
+//!   JavaScript).
 //! * [`graphics`] — ExtGState dictionaries for overprint (`/op`, `/OP`,
 //!   `/OPM`), alpha (`/CA`, `/ca`) and blend modes (`/BM`), plus
 //!   transparency-group dictionaries.
@@ -46,6 +58,10 @@
 //!   and overprint, flatten no-op graphics states, opaque transparency
 //!   groups and opaque image soft masks, and return typed
 //!   [`Pdfx1aBlocker`] codes for the transparency and colour that remain.
+//!
+//! Not covered here: placed-PDF Form XObject embedding (importing a source
+//! page as a `/Subtype /Form` XObject with page-box/rotation/UserUnit and
+//! OCG rewrite) and JavaScript actions.
 
 use crate::error::{Error, Result};
 use crate::model::{Document, Object, Value};
@@ -56,12 +72,15 @@ pub mod boxes;
 /// prepress namespace.
 pub use crate::images;
 pub mod color;
+pub mod forms;
 pub mod graphics;
 pub mod inks;
 pub mod marks;
 pub mod ocg;
 pub mod pdfx;
 pub mod pdfx1a;
+
+mod text;
 
 pub use attachments::{add_attachments, AfRelationship, EmbeddedFileDescriptor};
 pub use boxes::{
@@ -74,17 +93,26 @@ pub use color::{
     uses_device_cmyk, uses_device_rgb, working_cmyk_profile, CmykConverter, ColorConversion,
     ColorConversionOptions, ColorConversionReport, DeviceColor, DOCUMENT_CMYK,
 };
+pub use forms::{
+    add_form_field, add_form_fields, is_safe_uri, CheckBoxOptions, ChoiceOptions, FieldStyle,
+    FormAction, FormField, FormFieldKind, PushButtonOptions, TextOptions, ANNOT_HIDDEN,
+    ANNOT_PRINT, FF_COMBO, FF_EDIT, FF_MULTILINE, FF_MULTI_SELECT, FF_PUSH_BUTTON, FF_READ_ONLY,
+    FF_REQUIRED, HELVETICA_RESOURCE,
+};
 pub use graphics::{
     gs_operator, set_ext_gstate, transparency_group_dict, BlendMode, GraphicsState,
     GroupColorSpace, TransparencyGroup,
 };
 pub use inks::{
-    axial_shading, linear_device_n_program, plan_gradient_inks, Colorant, GradientInkPlan,
-    GradientInkStop, InkColor, InkGradientStop, InkSpace, ProcessInk,
+    axial_shading, axial_shading_value, linear_device_n_program, plan_gradient_inks,
+    radial_shading, radial_shading_value, set_page_shading_pattern, shading_function,
+    shading_pattern, Colorant, GradientInkPlan, GradientInkStop, InkColor, InkGradientStop,
+    InkSpace, ProcessInk,
 };
 pub use marks::{
-    draw_marks, mark_geometry, print_margins, Circle, ColorBar, MarkGeometry, MarkLine, MarkStyle,
-    Marks, Point,
+    draw_marks, draw_marks_with_info, draw_page_info, info_text, ink_name_room, mark_geometry,
+    page_info_date, print_margins, Circle, ColorBar, InfoInk, InfoLine, InkNameLayout,
+    MarkGeometry, MarkLine, MarkStyle, Marks, PageInfo, PageInfoLayout, Point, PAGE_INFO_FONT_NAME,
 };
 pub use ocg::{
     add_optional_content_group, ocg_marked_content_begin, ocg_marked_content_end, set_ocg_property,

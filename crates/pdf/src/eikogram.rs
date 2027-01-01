@@ -57,8 +57,12 @@
 //! Stable loss codes emitted by the drawing-to-PDF direction include:
 //! `shape-approximated` (ellipse / rounded rect as cubic Béziers),
 //! `arc-approximated`, `fill-pattern-unsupported`, `hatch-pattern-unsupported`,
-//! `gradient-fill-unsupported`, `paint-opacity-unsupported` (the last two
-//! with the `gradients` feature),
+//! `gradient-fill-unsupported` (a gradient that cannot form a shading),
+//! `gradient-opacity-unsupported` (a gradient stop's alpha),
+//! `gradient-spread-unsupported` (a non-pad spread) and
+//! `paint-opacity-unsupported` (the last three with the `gradients`
+//! feature). Linear and radial gradient fills lower to `/ShadingType 2`
+//! and `/ShadingType 3` shading patterns (`/PatternType 2`) in DeviceRGB;
 //! `stroke-none-with-zero-width`, `clip-missing`, `clip-reset-unsupported`,
 //! `clip-from-path-unsupported`, `text-style`, `text-anchor`,
 //! `text-baseline`, `text-encoding-non-ascii`, `font-defaulted`,
@@ -103,6 +107,8 @@ use crate::images::{
 };
 use crate::model::{Document, Object, Value};
 use crate::page::{deref, resource_in, Page};
+#[cfg(feature = "gradients")]
+use eikogram::{Gradient, GradientKind, GradientSpread, GradientStop, GradientUnits};
 
 /// The result of a successful page-to-drawing projection: the drawing plus
 /// the loss report (empty when faithful).
@@ -293,6 +299,12 @@ struct PendingImage {
     image: PreparedImage,
 }
 
+#[cfg(feature = "gradients")]
+struct PendingShadingPattern {
+    name: String,
+    value: Value,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OpenKind {
     Group,
@@ -310,6 +322,8 @@ struct Lowerer {
     images: Vec<PendingImage>,
     image_cache: HashMap<crate::images::ImageContentKey, usize>,
     image_options: ImagePipelineOptions,
+    #[cfg(feature = "gradients")]
+    patterns: Vec<PendingShadingPattern>,
     open: Vec<OpenKind>,
 }
 
@@ -326,6 +340,8 @@ impl Lowerer {
             images: Vec::new(),
             image_cache: HashMap::new(),
             image_options,
+            #[cfg(feature = "gradients")]
+            patterns: Vec::new(),
             open: Vec::new(),
         }
     }
@@ -707,13 +723,15 @@ impl Lowerer {
     fn emit_draw_body(&mut self, draw: &Draw) {
         match &draw.body {
             DrawBody::Shape(shape) => {
+                let bounds = shape_bounds(&shape.kind);
                 self.emit_shape(&shape.kind);
-                let op = self.emit_paint(&draw.paint);
+                let op = self.emit_paint(&draw.paint, bounds);
                 self.line(op);
             }
             DrawBody::Path(path) => {
+                let bounds = geometry_bounds(&path.geometry);
                 self.emit_geometry(&path.geometry);
-                let op = self.emit_paint(&draw.paint);
+                let op = self.emit_paint(&draw.paint, bounds);
                 self.line(op);
             }
             DrawBody::Text(text) => self.emit_text(text),
@@ -773,8 +791,12 @@ impl Lowerer {
         }
     }
 
-    fn emit_paint(&mut self, paint: &PathPaint) -> &'static str {
+    fn emit_paint(&mut self, paint: &PathPaint, bounds: Option<[f64; 4]>) -> &'static str {
+        #[cfg(not(feature = "gradients"))]
+        let _ = bounds;
         let mut fill_color: Option<Color> = None;
+        #[cfg(feature = "gradients")]
+        let mut fill_pattern: Option<String> = None;
         #[cfg(feature = "gradients")]
         if paint.opacity != ::eikogram::PathPaint::OPAQUE {
             self.loss.push(
@@ -802,10 +824,9 @@ impl Lowerer {
                     format!("a hatch fill reference ({id}) is not lowered to a PDF pattern"),
                 ),
                 #[cfg(feature = "gradients")]
-                FillStyle::Gradient(_) => self.loss.push(
-                    "gradient-fill-unsupported",
-                    "a gradient fill is not lowered to a PDF shading pattern",
-                ),
+                FillStyle::Gradient(gradient) => {
+                    fill_pattern = self.register_gradient_pattern(gradient, bounds);
+                }
             }
         }
 
@@ -876,6 +897,7 @@ impl Lowerer {
             }
         }
 
+        let mut fill_painted = false;
         if let Some(color) = fill_color {
             self.line(&format!(
                 "{} {} {} rg",
@@ -883,6 +905,13 @@ impl Lowerer {
                 fmt_number(f64::from(color.green) / 255.0),
                 fmt_number(f64::from(color.blue) / 255.0)
             ));
+            fill_painted = true;
+        }
+        #[cfg(feature = "gradients")]
+        if let Some(name) = &fill_pattern {
+            self.line("/Pattern cs");
+            self.line(&format!("/{name} scn"));
+            fill_painted = true;
         }
         if let Some(spec) = &stroke_spec {
             self.line(&format!(
@@ -914,12 +943,261 @@ impl Lowerer {
             self.line(&format!("[{}] 0 d", body.join(" ")));
         }
 
-        match (fill_color.is_some(), stroke_spec.is_some()) {
+        match (fill_painted, stroke_spec.is_some()) {
             (true, true) => "B",
             (true, false) => "f",
             (false, true) => "S",
             (false, false) => "n",
         }
+    }
+
+    /// Register a shading pattern for `gradient` on the lowerer's page and
+    /// return its resource name (`P1`, `P2`, ...). The pattern is a
+    /// `/PatternType 2` shading over a DeviceRGB Type 3 stitching function:
+    /// a linear gradient becomes a `/ShadingType 2` axial shading and a
+    /// radial gradient a `/ShadingType 3` radial shading with a pattern
+    /// `Matrix` that stretches the outer circle over the object's bounding
+    /// box (or the user-space radius) as an ellipse.
+    #[cfg(feature = "gradients")]
+    fn register_gradient_pattern(
+        &mut self,
+        gradient: &Gradient,
+        bounds: Option<[f64; 4]>,
+    ) -> Option<String> {
+        use crate::prepress::inks::{axial_shading_value, radial_shading_value, shading_pattern};
+        let stops = self.gradient_stops(&gradient.stops);
+        if stops.is_empty() {
+            self.loss.push(
+                "gradient-fill-unsupported",
+                "a gradient fill has no colour stops to shade",
+            );
+            return None;
+        }
+        if gradient.spread != GradientSpread::Pad {
+            self.loss.push(
+                "gradient-spread-unsupported",
+                "a gradient spread other than pad is lowered with the end stops extended",
+            );
+        }
+        // Base mapping from the gradient's coordinate space to drawing output
+        // space (y-down): objectBoundingBox scales the unit square by the
+        // painted geometry's bounds; userSpaceOnUse is the identity.
+        let base = match gradient.units {
+            GradientUnits::ObjectBoundingBox => {
+                let Some([x0, y0, x1, y1]) = bounds else {
+                    self.loss.push(
+                        "gradient-fill-unsupported",
+                        "an object-bounding-box gradient has no geometry bounds to map onto",
+                    );
+                    return None;
+                };
+                let (width, height) = (x1 - x0, y1 - y0);
+                if ![x0, y0, width, height]
+                    .iter()
+                    .all(|value| value.is_finite())
+                {
+                    self.loss.push(
+                        "gradient-fill-unsupported",
+                        "a gradient's bounding box is not finite",
+                    );
+                    return None;
+                }
+                Matrix {
+                    m11: width,
+                    m12: 0.0,
+                    m21: 0.0,
+                    m22: height,
+                    dx: x0,
+                    dy: y0,
+                }
+            }
+            GradientUnits::UserSpaceOnUse => Matrix::identity(),
+        };
+        let transform = match gradient.transform {
+            Some(transform) => {
+                if ![
+                    transform.m11,
+                    transform.m12,
+                    transform.m21,
+                    transform.m22,
+                    transform.dx,
+                    transform.dy,
+                ]
+                .iter()
+                .all(|value| value.is_finite())
+                {
+                    self.loss.push(
+                        "gradient-fill-unsupported",
+                        "a gradient's transform is not finite",
+                    );
+                    return None;
+                }
+                transform
+            }
+            None => Matrix::identity(),
+        };
+        let gradient_to_output = mul(&base, &transform);
+        // Drawing output space is y-down; PDF user space is y-up.
+        let flip = Matrix {
+            m11: 1.0,
+            m12: 0.0,
+            m21: 0.0,
+            m22: -1.0,
+            dx: 0.0,
+            dy: self.height,
+        };
+        let rgb = Value::name(b"DeviceRGB");
+        let (shading, matrix) = match &gradient.kind {
+            GradientKind::Linear { start, end } => {
+                let to_pdf = |x: f64, y: f64| {
+                    let (ox, oy) = apply(&gradient_to_output, x, y);
+                    apply(&flip, ox, oy)
+                };
+                let (sx, sy) = to_pdf(start.x, start.y);
+                let (ex, ey) = to_pdf(end.x, end.y);
+                let shading =
+                    axial_shading_value(rgb, [sx, sy, ex, ey], &stops, [true, true]).ok()?;
+                (shading, None)
+            }
+            GradientKind::Radial {
+                center,
+                radius,
+                focal,
+                focal_radius,
+            } => {
+                if ![center.x, center.y, *radius]
+                    .iter()
+                    .all(|value| value.is_finite())
+                {
+                    self.loss.push(
+                        "gradient-fill-unsupported",
+                        "a radial gradient has a non-finite centre or radius",
+                    );
+                    return None;
+                }
+                // A zero radius cannot define a cone; keep a tiny outer circle
+                // so the shading stays valid.
+                let r = if radius.abs() < 1e-9 {
+                    1e-3
+                } else {
+                    radius.abs()
+                };
+                let focal = focal.unwrap_or(*center);
+                if ![focal.x, focal.y].iter().all(|value| value.is_finite()) {
+                    self.loss.push(
+                        "gradient-fill-unsupported",
+                        "a radial gradient has a non-finite focal point",
+                    );
+                    return None;
+                }
+                let fr = focal_radius.unwrap_or(0.0);
+                if !fr.is_finite() || fr < 0.0 {
+                    self.loss.push(
+                        "gradient-fill-unsupported",
+                        "a radial gradient has a non-finite or negative focal radius",
+                    );
+                    return None;
+                }
+                // Pattern space is the unit circle: the outer circle is
+                // centred at (0, 0) with radius 1, and the inner (focal)
+                // circle sits at ((focal - centre) / r) with radius fr / r.
+                let scale = Matrix {
+                    m11: r,
+                    m12: 0.0,
+                    m21: 0.0,
+                    m22: r,
+                    dx: center.x,
+                    dy: center.y,
+                };
+                let matrix = mul(&mul(&scale, &gradient_to_output), &flip);
+                let coords = [
+                    (focal.x - center.x) / r,
+                    (focal.y - center.y) / r,
+                    fr / r,
+                    0.0,
+                    0.0,
+                    1.0,
+                ];
+                let shading = radial_shading_value(rgb, coords, &stops, [true, true]).ok()?;
+                (
+                    shading,
+                    Some([
+                        matrix.m11, matrix.m12, matrix.m21, matrix.m22, matrix.dx, matrix.dy,
+                    ]),
+                )
+            }
+        };
+        let pattern = shading_pattern(shading, matrix);
+        let name = format!("P{}", self.patterns.len() + 1);
+        self.patterns.push(PendingShadingPattern {
+            name: name.clone(),
+            value: pattern,
+        });
+        Some(name)
+    }
+
+    /// Clean a gradient's stops into DeviceRGB shading stops: offsets are
+    /// clamped and forced non-decreasing, a stop at the same offset replaces
+    /// the earlier one, and the end stops are extended to 0 and 1 so the
+    /// Type 3 stitching bounds stay strictly increasing.
+    #[cfg(feature = "gradients")]
+    fn gradient_stops(
+        &mut self,
+        stops: &[GradientStop],
+    ) -> Vec<crate::prepress::inks::InkGradientStop> {
+        use crate::prepress::inks::InkGradientStop;
+        if stops
+            .iter()
+            .any(|stop| !stop.alpha.is_finite() || (stop.alpha - 1.0).abs() > 1e-6)
+        {
+            self.loss.push(
+                "gradient-opacity-unsupported",
+                "gradient stop alpha is not encoded in a PDF shading; the stops are painted opaque",
+            );
+        }
+        let mut cleaned: Vec<(f32, [f32; 3])> = Vec::with_capacity(stops.len());
+        let mut last = 0.0f32;
+        for stop in stops {
+            let offset = if stop.offset.is_finite() {
+                stop.offset.clamp(0.0, 1.0) as f32
+            } else {
+                last
+            };
+            let offset = offset.max(last);
+            let tint = [
+                f32::from(stop.color.red) / 255.0,
+                f32::from(stop.color.green) / 255.0,
+                f32::from(stop.color.blue) / 255.0,
+            ];
+            if let Some(previous) = cleaned.last_mut() {
+                if (previous.0 - offset).abs() <= 1e-7 {
+                    previous.1 = tint;
+                    last = offset;
+                    continue;
+                }
+            }
+            cleaned.push((offset, tint));
+            last = offset;
+        }
+        let Some(first) = cleaned.first().copied() else {
+            return Vec::new();
+        };
+        if first.0 > 1e-6 {
+            cleaned.insert(0, (0.0, first.1));
+        }
+        if let Some(last) = cleaned.last().copied() {
+            if last.0 < 1.0 - 1e-6 {
+                cleaned.push((1.0, last.1));
+            }
+        }
+        cleaned
+            .into_iter()
+            .map(|(offset, tints)| InkGradientStop {
+                offset,
+                tints: tints.to_vec(),
+                opacity: 1.0,
+            })
+            .collect()
     }
 
     fn emit_bare_rect(&mut self, rect: &BareRect) {
@@ -1282,6 +1560,21 @@ impl Lowerer {
             resource_entries.push((name("XObject"), Value::Dictionary(xobject_entries)));
         }
 
+        #[cfg(feature = "gradients")]
+        if !self.patterns.is_empty() {
+            let mut pattern_entries: Vec<(Value, Value)> = Vec::new();
+            for pending in &self.patterns {
+                let oid = next_oid;
+                next_oid += 1;
+                objects.insert(oid, Object::indirect(pending.value.clone(), oid, 0));
+                pattern_entries.push((
+                    Value::name(pending.name.as_bytes().to_vec()),
+                    reference(oid),
+                ));
+            }
+            resource_entries.push((name("Pattern"), Value::Dictionary(pattern_entries)));
+        }
+
         objects.insert(
             3,
             Object::indirect(
@@ -1329,6 +1622,165 @@ impl Lowerer {
             trailer: Some(trailer),
         }
     }
+}
+
+/// The output-space bounding box `[x0 y0 x1 y1]` of a shape, for
+/// object-bounding-box gradients.
+fn shape_bounds(kind: &ShapeKind) -> Option<[f64; 4]> {
+    match *kind {
+        ShapeKind::Rect {
+            x,
+            y,
+            width,
+            height,
+        } => {
+            let (x0, x1) = if width < 0.0 {
+                (x + width, x)
+            } else {
+                (x, x + width)
+            };
+            let (y0, y1) = if height < 0.0 {
+                (y + height, y)
+            } else {
+                (y, y + height)
+            };
+            Some([x0, y0, x1, y1])
+        }
+        ShapeKind::Ellipse { cx, cy, rx, ry } => {
+            Some([cx - rx.abs(), cy - ry.abs(), cx + rx.abs(), cy + ry.abs()])
+        }
+        ShapeKind::RoundedRect {
+            x,
+            y,
+            width,
+            height,
+            ..
+        } => {
+            let (x0, x1) = if width < 0.0 {
+                (x + width, x)
+            } else {
+                (x, x + width)
+            };
+            let (y0, y1) = if height < 0.0 {
+                (y + height, y)
+            } else {
+                (y, y + height)
+            };
+            Some([x0, y0, x1, y1])
+        }
+    }
+}
+
+/// One axis' cubic Bézier extrema in `[min, max]`.
+fn cubic_bounds_1d(p0: f64, p1: f64, p2: f64, p3: f64, bounds: &mut [f64; 2]) {
+    bounds[0] = bounds[0].min(p0);
+    bounds[1] = bounds[1].max(p0);
+    bounds[0] = bounds[0].min(p3);
+    bounds[1] = bounds[1].max(p3);
+    // B'(t) = 3[(p1-p0) + 2(p2-2p1+p0)t + (p3-3p2+3p1-p0)t^2].
+    let a = p3 - 3.0 * p2 + 3.0 * p1 - p0;
+    let b = 2.0 * (p2 - 2.0 * p1 + p0);
+    let c = p1 - p0;
+    let at = |t: f64| {
+        let u = 1.0 - t;
+        u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3
+    };
+    if a.abs() < 1e-12 {
+        if b.abs() > 1e-12 {
+            let t = -c / b;
+            if t > 0.0 && t < 1.0 {
+                let value = at(t);
+                bounds[0] = bounds[0].min(value);
+                bounds[1] = bounds[1].max(value);
+            }
+        }
+        return;
+    }
+    let discriminant = b * b - 4.0 * a * c;
+    if discriminant < 0.0 {
+        return;
+    }
+    let root = discriminant.sqrt();
+    for t in [(-b + root) / (2.0 * a), (-b - root) / (2.0 * a)] {
+        if t > 0.0 && t < 1.0 {
+            let value = at(t);
+            bounds[0] = bounds[0].min(value);
+            bounds[1] = bounds[1].max(value);
+        }
+    }
+}
+
+fn include_point(bounds: &mut Option<[f64; 4]>, x: f64, y: f64) {
+    let b = bounds.get_or_insert([x, y, x, y]);
+    b[0] = b[0].min(x);
+    b[1] = b[1].min(y);
+    b[2] = b[2].max(x);
+    b[3] = b[3].max(y);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn include_cubic(
+    bounds: &mut Option<[f64; 4]>,
+    from: (f64, f64),
+    c1: (f64, f64),
+    c2: (f64, f64),
+    to: (f64, f64),
+) {
+    let mut xs = [from.0, from.0];
+    let mut ys = [from.1, from.1];
+    cubic_bounds_1d(from.0, c1.0, c2.0, to.0, &mut xs);
+    cubic_bounds_1d(from.1, c1.1, c2.1, to.1, &mut ys);
+    include_point(bounds, xs[0], ys[0]);
+    include_point(bounds, xs[1], ys[1]);
+    include_point(bounds, to.0, to.1);
+}
+
+/// The output-space bounding box `[x0 y0 x1 y1]` of a path's geometry.
+fn geometry_bounds(geometry: &PathGeometry) -> Option<[f64; 4]> {
+    let mut bounds: Option<[f64; 4]> = None;
+    let mut current = (0.0, 0.0);
+    for segment in &geometry.segments {
+        match *segment {
+            Segment::MoveTo { x, y } => {
+                include_point(&mut bounds, x, y);
+                current = (x, y);
+            }
+            Segment::LineTo { x, y } => {
+                include_point(&mut bounds, x, y);
+                current = (x, y);
+            }
+            Segment::CubicTo {
+                x1,
+                y1,
+                x2,
+                y2,
+                x,
+                y,
+            } => {
+                include_cubic(&mut bounds, current, (x1, y1), (x2, y2), (x, y));
+                current = (x, y);
+            }
+            Segment::ArcTo {
+                rx,
+                ry,
+                rotation,
+                large,
+                sweep,
+                x,
+                y,
+            } => {
+                let cubics = arc_to_cubics(current, rx, ry, rotation, large, sweep, (x, y));
+                for cubic in cubics {
+                    include_cubic(&mut bounds, current, cubic[0], cubic[1], cubic[2]);
+                    current = cubic[2];
+                }
+                include_point(&mut bounds, x, y);
+                current = (x, y);
+            }
+            Segment::Close => {}
+        }
+    }
+    bounds
 }
 
 fn ellipse_geometry(cx: f64, cy: f64, rx: f64, ry: f64) -> PathGeometry {
@@ -4060,23 +4512,302 @@ mod tests {
     }
 
     #[cfg(feature = "gradients")]
-    #[test]
-    fn a_gradient_fill_answers_gradient_fill_unsupported() {
-        let gradient = eikogram::Gradient::linear(
-            eikogram::GradientPoint::new(0.0, 0.0),
-            eikogram::GradientPoint::new(1.0, 0.0),
-            vec![
-                eikogram::GradientStop::opaque(0.0, Color::new(255, 0, 0)),
-                eikogram::GradientStop::opaque(1.0, Color::new(0, 0, 255)),
-            ],
-        );
+    fn numeric(value: &Value) -> f64 {
+        match value {
+            Value::Integer(n) => *n as f64,
+            Value::Real(n) => *n,
+            other => panic!("not a number: {other:?}"),
+        }
+    }
+
+    #[cfg(feature = "gradients")]
+    fn numbers(value: &Value) -> Vec<f64> {
+        let Some(Value::Array(items)) = Some(value) else {
+            panic!("not an array");
+        };
+        items.iter().map(numeric).collect()
+    }
+
+    #[cfg(feature = "gradients")]
+    fn gradient_fill(gradient: eikogram::Gradient) -> Drawing {
         let paint = PathPaint {
             fill: Some(Fill::gradient(gradient)),
             ..PathPaint::default()
         };
-        let lowered = drawing_to_document(&drawing_with(paint)).unwrap();
+        drawing_with(paint)
+    }
+
+    #[cfg(feature = "gradients")]
+    fn red_to_blue() -> Vec<eikogram::GradientStop> {
+        vec![
+            eikogram::GradientStop::opaque(0.0, Color::new(255, 0, 0)),
+            eikogram::GradientStop::opaque(1.0, Color::new(0, 0, 255)),
+        ]
+    }
+
+    #[cfg(feature = "gradients")]
+    #[test]
+    fn a_radial_gradient_fill_lowers_to_a_shading_pattern() {
+        let gradient =
+            eikogram::Gradient::radial(eikogram::GradientPoint::new(0.5, 0.5), 0.5, red_to_blue());
+        let lowered = drawing_to_document(&gradient_fill(gradient)).unwrap();
+        let codes = loss_codes(&lowered.loss);
+        assert!(
+            !codes.iter().any(|code| code.starts_with("gradient-")),
+            "{codes:?}"
+        );
+        let content =
+            String::from_utf8(lowered.document.page(0).unwrap().content_bytes().unwrap()).unwrap();
+        assert!(content.contains("/Pattern cs"), "{content}");
+        assert!(content.contains("/P1 scn"), "{content}");
+        assert!(!content.contains(" rg\n"), "no solid fill: {content}");
+
+        let bytes = crate::writer::write(&lowered.document).unwrap();
+        let parsed = crate::parse(&bytes).unwrap();
+        let pattern = parsed
+            .page(0)
+            .unwrap()
+            .resource(b"Pattern", b"P1")
+            .expect("the shading pattern is a page resource");
+        assert_eq!(pattern.get(b"PatternType"), Some(&Value::Integer(2)));
+        assert_eq!(pattern.get(b"Type"), Some(&Value::name(b"Pattern")));
+        // The rect (10,10)-(30,30) on a 100 pt page: centre (20,20) -> (20,80)
+        // in PDF space; radius 10 stretches over a 20x20 box.
+        assert_eq!(
+            numbers(pattern.get(b"Matrix").unwrap()),
+            vec![10.0, 0.0, 0.0, -10.0, 20.0, 80.0]
+        );
+        let shading = pattern.get(b"Shading").unwrap();
+        assert_eq!(shading.get(b"ShadingType"), Some(&Value::Integer(3)));
+        assert_eq!(shading.get(b"ColorSpace"), Some(&Value::name(b"DeviceRGB")));
+        // Unit-circle pattern space: inner circle 0,0 radius 0; outer 0,0 radius 1.
+        assert_eq!(
+            numbers(shading.get(b"Coords").unwrap()),
+            vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+        );
+        assert_eq!(
+            shading.get(b"Extend"),
+            Some(&Value::Array(vec![
+                Value::Boolean(true),
+                Value::Boolean(true)
+            ]))
+        );
+        let function = shading.get(b"Function").unwrap();
+        assert_eq!(function.get(b"FunctionType"), Some(&Value::Integer(3)));
+        let Some(Value::Array(functions)) = function.get(b"Functions") else {
+            panic!("stitching functions");
+        };
+        assert_eq!(functions.len(), 1);
+        assert_eq!(
+            numbers(functions[0].get(b"C0").unwrap()),
+            vec![1.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            numbers(functions[0].get(b"C1").unwrap()),
+            vec![0.0, 0.0, 1.0]
+        );
+
+        // Lowering is deterministic: the same drawing writes the same bytes.
+        let again = drawing_to_document(&gradient_fill(eikogram::Gradient::radial(
+            eikogram::GradientPoint::new(0.5, 0.5),
+            0.5,
+            red_to_blue(),
+        )))
+        .unwrap();
+        assert_eq!(
+            crate::writer::write(&again.document).unwrap(),
+            bytes,
+            "gradient lowering is byte-deterministic"
+        );
+    }
+
+    #[cfg(feature = "gradients")]
+    #[test]
+    fn a_linear_gradient_fill_lowers_to_an_axial_shading_pattern() {
+        let gradient = eikogram::Gradient::linear(
+            eikogram::GradientPoint::new(0.0, 0.0),
+            eikogram::GradientPoint::new(1.0, 1.0),
+            red_to_blue(),
+        );
+        let lowered = drawing_to_document(&gradient_fill(gradient)).unwrap();
+        let codes = loss_codes(&lowered.loss);
+        assert!(
+            !codes.iter().any(|code| code.starts_with("gradient-")),
+            "{codes:?}"
+        );
+        let bytes = crate::writer::write(&lowered.document).unwrap();
+        let parsed = crate::parse(&bytes).unwrap();
+        let pattern = parsed.page(0).unwrap().resource(b"Pattern", b"P1").unwrap();
+        assert_eq!(pattern.get(b"PatternType"), Some(&Value::Integer(2)));
+        assert!(pattern.get(b"Matrix").is_none(), "linear needs no matrix");
+        let shading = pattern.get(b"Shading").unwrap();
+        assert_eq!(shading.get(b"ShadingType"), Some(&Value::Integer(2)));
+        // Start (10,10) -> (10,90); end (30,30) -> (30,70) in PDF space.
+        assert_eq!(
+            numbers(shading.get(b"Coords").unwrap()),
+            vec![10.0, 90.0, 30.0, 70.0]
+        );
+        assert_eq!(
+            shading
+                .get(b"Function")
+                .and_then(|function| function.get(b"FunctionType")),
+            Some(&Value::Integer(3))
+        );
+    }
+
+    #[cfg(feature = "gradients")]
+    #[test]
+    fn a_radial_gradient_with_a_focal_point_offsets_the_inner_circle() {
+        let gradient = eikogram::Gradient {
+            kind: eikogram::GradientKind::Radial {
+                center: eikogram::GradientPoint::new(0.5, 0.5),
+                radius: 0.5,
+                focal: Some(eikogram::GradientPoint::new(0.25, 0.25)),
+                focal_radius: Some(0.1),
+            },
+            units: eikogram::GradientUnits::ObjectBoundingBox,
+            spread: eikogram::GradientSpread::Pad,
+            transform: None,
+            stops: red_to_blue(),
+        };
+        let lowered = drawing_to_document(&gradient_fill(gradient)).unwrap();
+        let bytes = crate::writer::write(&lowered.document).unwrap();
+        let parsed = crate::parse(&bytes).unwrap();
+        let pattern = parsed.page(0).unwrap().resource(b"Pattern", b"P1").unwrap();
+        let shading = pattern.get(b"Shading").unwrap();
+        assert_eq!(shading.get(b"ShadingType"), Some(&Value::Integer(3)));
+        // Focal (0.25, 0.25) is (-0.5, -0.5) in unit-circle pattern space;
+        // focal radius 0.1 of the outer 0.5 radius is 0.2.
+        assert_eq!(
+            numbers(shading.get(b"Coords").unwrap()),
+            vec![-0.5, -0.5, 0.2, 0.0, 0.0, 1.0]
+        );
+        assert_eq!(
+            numbers(pattern.get(b"Matrix").unwrap()),
+            vec![10.0, 0.0, 0.0, -10.0, 20.0, 80.0]
+        );
+    }
+
+    #[cfg(feature = "gradients")]
+    #[test]
+    fn a_user_space_radial_gradient_uses_its_radius_as_the_pattern_matrix() {
+        let gradient = eikogram::Gradient {
+            kind: eikogram::GradientKind::Radial {
+                center: eikogram::GradientPoint::new(50.0, 40.0),
+                radius: 20.0,
+                focal: None,
+                focal_radius: None,
+            },
+            units: eikogram::GradientUnits::UserSpaceOnUse,
+            spread: eikogram::GradientSpread::Pad,
+            transform: None,
+            stops: red_to_blue(),
+        };
+        let lowered = drawing_to_document(&gradient_fill(gradient)).unwrap();
+        let bytes = crate::writer::write(&lowered.document).unwrap();
+        let parsed = crate::parse(&bytes).unwrap();
+        let pattern = parsed.page(0).unwrap().resource(b"Pattern", b"P1").unwrap();
+        // Centre (50, 40) in output space -> (50, 60) in PDF space.
+        assert_eq!(
+            numbers(pattern.get(b"Matrix").unwrap()),
+            vec![20.0, 0.0, 0.0, -20.0, 50.0, 60.0]
+        );
+        let shading = pattern.get(b"Shading").unwrap();
+        assert_eq!(
+            numbers(shading.get(b"Coords").unwrap()),
+            vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+        );
+    }
+
+    #[cfg(feature = "gradients")]
+    #[test]
+    fn gradient_spread_and_stop_alpha_are_reported_but_lowered() {
+        let mut stops = red_to_blue();
+        stops[1].alpha = 0.5;
+        let gradient = eikogram::Gradient {
+            kind: eikogram::GradientKind::Linear {
+                start: eikogram::GradientPoint::new(0.0, 0.0),
+                end: eikogram::GradientPoint::new(1.0, 0.0),
+            },
+            units: eikogram::GradientUnits::ObjectBoundingBox,
+            spread: eikogram::GradientSpread::Reflect,
+            transform: None,
+            stops,
+        };
+        let lowered = drawing_to_document(&gradient_fill(gradient)).unwrap();
+        let codes = loss_codes(&lowered.loss);
+        assert!(codes.contains(&"gradient-spread-unsupported"), "{codes:?}");
+        assert!(codes.contains(&"gradient-opacity-unsupported"), "{codes:?}");
+        assert!(!codes.contains(&"gradient-fill-unsupported"), "{codes:?}");
+        // The pattern is still written (padded at the end stops).
+        assert!(lowered
+            .document
+            .page(0)
+            .unwrap()
+            .resource(b"Pattern", b"P1")
+            .is_some());
+    }
+
+    #[cfg(feature = "gradients")]
+    #[test]
+    fn a_gradient_without_stops_is_reported_unsupported() {
+        let gradient =
+            eikogram::Gradient::radial(eikogram::GradientPoint::new(0.5, 0.5), 0.5, Vec::new());
+        let lowered = drawing_to_document(&gradient_fill(gradient)).unwrap();
         let codes = loss_codes(&lowered.loss);
         assert!(codes.contains(&"gradient-fill-unsupported"), "{codes:?}");
+        assert!(lowered
+            .document
+            .page(0)
+            .unwrap()
+            .resource(b"Pattern", b"P1")
+            .is_none());
+    }
+
+    #[cfg(feature = "gradients")]
+    #[test]
+    fn gradient_stops_are_clamped_and_extended_to_the_unit_domain() {
+        let stops = vec![
+            eikogram::GradientStop::opaque(0.3, Color::new(255, 0, 0)),
+            eikogram::GradientStop::opaque(0.7, Color::new(0, 0, 255)),
+        ];
+        let gradient = eikogram::Gradient::linear(
+            eikogram::GradientPoint::new(0.0, 0.0),
+            eikogram::GradientPoint::new(1.0, 0.0),
+            stops,
+        );
+        let lowered = drawing_to_document(&gradient_fill(gradient)).unwrap();
+        let bytes = crate::writer::write(&lowered.document).unwrap();
+        let parsed = crate::parse(&bytes).unwrap();
+        let pattern = parsed.page(0).unwrap().resource(b"Pattern", b"P1").unwrap();
+        let function = pattern.get(b"Shading").unwrap().get(b"Function").unwrap();
+        assert_eq!(function.get(b"FunctionType"), Some(&Value::Integer(3)));
+        // Stops become red@0, red@0.3, blue@0.7, blue@1.
+        assert_eq!(numbers(function.get(b"Bounds").unwrap()), vec![0.3, 0.7]);
+        let Some(Value::Array(functions)) = function.get(b"Functions") else {
+            panic!();
+        };
+        assert_eq!(functions.len(), 3);
+        assert_eq!(
+            numbers(functions[0].get(b"C0").unwrap()),
+            vec![1.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            numbers(functions[0].get(b"C1").unwrap()),
+            vec![1.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            numbers(functions[1].get(b"C1").unwrap()),
+            vec![0.0, 0.0, 1.0]
+        );
+        assert_eq!(
+            numbers(functions[2].get(b"C0").unwrap()),
+            vec![0.0, 0.0, 1.0]
+        );
+        assert_eq!(
+            numbers(functions[2].get(b"C1").unwrap()),
+            vec![0.0, 0.0, 1.0]
+        );
     }
 
     #[cfg(feature = "gradients")]
