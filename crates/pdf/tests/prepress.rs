@@ -55,6 +55,20 @@ fn document() -> Document {
     document
 }
 
+fn array_numbers(value: &Value) -> Vec<f64> {
+    let Value::Array(items) = value else {
+        panic!("not an array: {value:?}");
+    };
+    items
+        .iter()
+        .map(|value| match value {
+            Value::Integer(n) => *n as f64,
+            Value::Real(n) => *n,
+            other => panic!("not a number: {other:?}"),
+        })
+        .collect()
+}
+
 fn cmyk_profile() -> Vec<u8> {
     let mut profile = vec![0u8; 132];
     profile[8] = 2;
@@ -242,4 +256,142 @@ fn pdfx1a_accepts_boxes_and_marks_without_transparency_or_rgb() {
     let bytes = write_pdfx1a(&doc, &intent, "2026-01-01T00:00:00Z").unwrap();
     assert!(bytes.starts_with(b"%PDF-1.4"));
     assert_eq!(check_pdfx1a(&bytes), Vec::<String>::new());
+}
+
+#[test]
+fn radial_and_axial_shadings_are_page_shading_patterns() {
+    use eikogram_pdf::prepress::{
+        radial_shading, set_page_shading_pattern, shading_pattern, InkGradientStop,
+    };
+
+    let stops = [
+        InkGradientStop {
+            offset: 0.0,
+            tints: vec![1.0, 0.0, 0.0, 0.0],
+            opacity: 1.0,
+        },
+        InkGradientStop {
+            offset: 1.0,
+            tints: vec![0.0, 0.0, 1.0, 0.0],
+            opacity: 1.0,
+        },
+    ];
+    let mut doc = document();
+    let radial = radial_shading(
+        &mut doc,
+        &InkSpace::DeviceCmyk,
+        [100.0, 100.0, 0.0, 100.0, 100.0, 40.0],
+        &stops,
+        [true, true],
+    )
+    .unwrap();
+    let radial_oid = set_page_shading_pattern(
+        &mut doc,
+        0,
+        b"PR",
+        radial,
+        Some([40.0, 0.0, 0.0, -40.0, 100.0, 100.0]),
+    )
+    .unwrap();
+    let axial = axial_shading(
+        &mut doc,
+        &InkSpace::DeviceCmyk,
+        [0.0, 0.0, 200.0, 0.0],
+        &stops,
+        [true, true],
+    )
+    .unwrap();
+    let axial_oid = set_page_shading_pattern(&mut doc, 0, b"PA", axial, None).unwrap();
+    assert_ne!(radial_oid, axial_oid);
+
+    // A bare shading-pattern dictionary can also be built directly.
+    let pattern = shading_pattern(
+        radial_shading(
+            &mut doc,
+            &InkSpace::DeviceCmyk,
+            [0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            &stops,
+            [true, true],
+        )
+        .unwrap(),
+        None,
+    );
+    assert_eq!(pattern.get(b"PatternType"), Some(&Value::Integer(2)));
+
+    let bytes = eikogram_pdf::writer::write(&doc).unwrap();
+    let parsed = eikogram_pdf::parse(&bytes).unwrap();
+    let page = parsed.page(0).unwrap();
+    let radial = page.resource(b"Pattern", b"PR").unwrap();
+    assert_eq!(radial.get(b"PatternType"), Some(&Value::Integer(2)));
+    assert_eq!(
+        array_numbers(radial.get(b"Matrix").unwrap()),
+        vec![40.0, 0.0, 0.0, -40.0, 100.0, 100.0]
+    );
+    let shading = radial.get(b"Shading").unwrap();
+    assert_eq!(shading.get(b"ShadingType"), Some(&Value::Integer(3)));
+    assert_eq!(
+        array_numbers(shading.get(b"Coords").unwrap()),
+        vec![100.0, 100.0, 0.0, 100.0, 100.0, 40.0]
+    );
+    assert_eq!(
+        shading
+            .get(b"Function")
+            .and_then(|function| function.get(b"FunctionType")),
+        Some(&Value::Integer(3))
+    );
+    let axial = page.resource(b"Pattern", b"PA").unwrap();
+    assert!(axial.get(b"Matrix").is_none());
+    assert_eq!(
+        axial.get(b"Shading").unwrap().get(b"ShadingType"),
+        Some(&Value::Integer(2))
+    );
+}
+
+#[test]
+fn page_information_text_is_drawn_on_a_print_ready_page() {
+    use eikogram_pdf::prepress::{
+        draw_marks_with_info, page_info_date, InfoInk, PageInfo, PAGE_INFO_FONT_NAME,
+    };
+
+    let mut doc = document();
+    let trim = Rect::new(10.0, 10.0, 590.0, 390.0);
+    let bleed = Bleed::uniform(9.0);
+    let marks = Marks::ALL;
+    let boxes = page_boxes(trim, bleed, &marks, Bleed::NONE);
+    set_page_boxes(&mut doc, 0, &boxes).unwrap();
+    let info = PageInfo::new("Report")
+        .with_page_label("3")
+        .with_timestamp(1_700_000_000)
+        .with_ink_name("PANTONE 300 C")
+        .with_ink(InfoInk::Registration);
+    let geometry = draw_marks_with_info(&mut doc, 0, trim, bleed, &marks, &info).unwrap();
+    let layout = info.layout(&geometry);
+    assert_eq!(layout.text, "Report    Page 3    2023-11-14 22:13 UTC");
+    assert_eq!(layout.size, 7.0);
+    assert_eq!(page_info_date(1_700_000_000), "2023-11-14 22:13 UTC");
+    let ink_name = layout.ink_name.as_ref().expect("ink name placed");
+    assert_eq!(ink_name.text, "PANTONE 300 C");
+
+    let bytes = eikogram_pdf::writer::write(&doc).unwrap();
+    let parsed = eikogram_pdf::parse(&bytes).unwrap();
+    let page = parsed.page(0).unwrap();
+    let font = page.resource(b"Font", PAGE_INFO_FONT_NAME).unwrap();
+    assert_eq!(font.get(b"BaseFont"), Some(&Value::name(b"Helvetica")));
+    assert_eq!(
+        font.get(b"Encoding"),
+        Some(&Value::name(b"WinAnsiEncoding"))
+    );
+    assert!(page.resource(b"ColorSpace", b"EikogramReg").is_some());
+    let content = String::from_utf8(page.content_bytes().unwrap()).unwrap();
+    assert!(content.contains("/EikogramInfo 7 Tf"), "{content}");
+    assert!(
+        content.contains("re W n"),
+        "clipped to the slug band: {content}"
+    );
+    assert!(content.contains("/EikogramReg cs"), "{content}");
+    assert!(content.contains("Tj"), "{content}");
+    assert!(content.contains("(PANTONE 300 C) Tj"), "{content}");
+    assert!(content.contains("2023-11-14 22:13 UTC"), "{content}");
+    // The page-info text sits below the trim and bleed.
+    assert!(layout.origin.y < trim.y0 - bleed.bottom);
 }

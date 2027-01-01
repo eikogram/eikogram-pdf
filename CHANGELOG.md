@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+- Prepress radial shading and shading patterns (`prepress::inks`):
+  `radial_shading` / `radial_shading_value` (`/ShadingType 3`) beside
+  `axial_shading`, `shading_function`, the `/PatternType 2` dictionary
+  `shading_pattern` and `set_page_shading_pattern` (adds a page `/Pattern`
+  resource); the gradient ink planner and Type 3 stitching function are
+  shared with the axial form. `drawing_to_document` lowers eikogram
+  `FillStyle::Gradient` fills (with the `gradients` feature) to DeviceRGB
+  axial and radial shading patterns, including object-bounding-box and
+  user-space units, focal circles, gradient transforms and stop fitting;
+  non-pad spreads and stop alpha are reported as
+  `gradient-spread-unsupported` / `gradient-opacity-unsupported`. Portions
+  derived from DesignCraft's radial gradient lowering (MIT OR Apache-2.0,
+  taken under MIT); see `NOTICE`.
+- Prepress page-information (slug) text (`prepress::marks`): typed
+  `PageInfo` options (title, page label, date or Unix timestamp, per-plate
+  ink name, registration/black/CMYK ink, font size, ink-name room),
+  `PageInfo::layout`, `draw_page_info`, `draw_marks_with_info`, `info_text`,
+  `ink_name_room`, `page_info_date` and `text_width` following DesignCraft's
+  title-gives-way / 7 pt-to-6 pt / ellipsis fitting rules; the text is drawn
+  in standard Helvetica (`/WinAnsiEncoding`, no embedded font) with a page
+  font resource and clipped to the band outside the trim and bleed.
+  `MarkGeometry` now carries the `InfoLine` placement. Portions derived
+  from DesignCraft's `marks.rs` rules (MIT OR Apache-2.0, taken under MIT);
+  see `NOTICE`.
+- Prepress AcroForm forms and safe actions (`prepress::forms`):
+  `add_form_fields` / `add_form_field` add text, multiline text, check box
+  and combo/list choice fields and push buttons as widget annotations with
+  generated `/AP /N` appearance streams (standard Helvetica resources),
+  page `/Annots`, and the catalog `/AcroForm` (`/Fields`, `/DR` with
+  `/Helv`, `/DA`, `/NeedAppearances false`), appending to an existing
+  AcroForm; typed `FormField` kinds, `FieldStyle`, field-flag constants,
+  `FormAction::Uri` (safe `http`/`https`/`mailto` URIs only, checked by
+  `is_safe_uri`) and `FormAction::GoTo`; no JavaScript action is written.
+  Portions derived from DesignCraft's `forms.rs` and `forms/actions.rs`
+  (MIT OR Apache-2.0, taken under MIT); see `NOTICE`.
 - Prepress colour conversion (`prepress::color`): `ColorConversionOptions`
   and `CmykConverter` (sRGB → destination, working CMYK → destination,
   solid and image rendering intents, black point compensation, Preserve

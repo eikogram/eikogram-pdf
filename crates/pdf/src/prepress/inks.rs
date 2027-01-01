@@ -5,8 +5,10 @@
 //!   zero to the alternate CMYK colour; a DeviceN uses a Type 4
 //!   PostScript calculator function (or a linear sample) that mixes the
 //!   colorants' alternate CMYK values by their tints.
-//! * Axial shading dictionaries (`/ShadingType 2`) with a Type 3
-//!   stitching function over the colour stops.
+//! * Axial (`/ShadingType 2`) and radial (`/ShadingType 3`) shading
+//!   dictionaries over a Type 3 stitching function of the colour stops,
+//!   plus the `/PatternType 2` shading-pattern dictionary that selects a
+//!   shading as a fill (`/Pattern cs /name scn`).
 //! * The gradient ink planner ported from DesignCraft
 //!   (`crates/pdf/src/gradient_inks.rs`): a gradient whose stops are all
 //!   one spot colour (or that spot and `[Paper]`) shades as a
@@ -28,6 +30,7 @@ use crate::model::{Document, Object, Value};
 
 use super::next_oid;
 use super::number;
+use super::set_page_resource;
 
 /// The four process inks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -657,7 +660,7 @@ fn stitching_function(stops: &[InkGradientStop]) -> Option<Value> {
         encode.push(Value::Real(1.0));
     }
     for stop in &stops[1..stops.len() - 1] {
-        bounds.push(Value::Real(f64::from(stop.offset)));
+        bounds.push(Value::Real(real(stop.offset)));
     }
     Some(Value::Dictionary(vec![
         (Value::name(b"FunctionType"), Value::Integer(3)),
@@ -669,6 +672,69 @@ fn stitching_function(stops: &[InkGradientStop]) -> Option<Value> {
         (Value::name(b"Bounds"), Value::Array(bounds)),
         (Value::name(b"Encode"), Value::Array(encode)),
     ]))
+}
+
+/// The Type 3 stitching function through `stops`' colour vectors, or a
+/// single Type 2 exponential function when there is one stop. `None` when
+/// `stops` is empty.
+///
+/// This is the function builder shared by [`axial_shading`],
+/// [`radial_shading`] and [`shading_pattern`]. Bounds are the interior
+/// stops' offsets; Encode maps each segment to `[0, 1]`. Stop opacity is
+/// not encoded (PDF shading stops carry no alpha).
+pub fn shading_function(stops: &[InkGradientStop]) -> Option<Value> {
+    stitching_function(stops)
+}
+
+fn shading_result(
+    shading_type: i64,
+    color_space: Value,
+    coords: &[f64],
+    stops: &[InkGradientStop],
+    extend: [bool; 2],
+    field: &str,
+) -> Result<Value> {
+    if coords.iter().any(|value| !value.is_finite()) {
+        return Err(Error::Validation {
+            field_name: Some(field.into()),
+            predicate_name: None,
+            message: "a shading coordinate is not finite".into(),
+        });
+    }
+    let function = stitching_function(stops).ok_or_else(|| Error::Validation {
+        field_name: Some(field.into()),
+        predicate_name: None,
+        message: "a shading needs at least one stop".into(),
+    })?;
+    Ok(Value::Dictionary(vec![
+        (Value::name(b"ShadingType"), Value::Integer(shading_type)),
+        (Value::name(b"ColorSpace"), color_space),
+        (
+            Value::name(b"Coords"),
+            Value::Array(coords.iter().map(|value| Value::Real(*value)).collect()),
+        ),
+        (Value::name(b"Function"), function),
+        (
+            Value::name(b"Extend"),
+            Value::Array(vec![Value::Boolean(extend[0]), Value::Boolean(extend[1])]),
+        ),
+    ]))
+}
+
+/// Build an axial shading dictionary value (`/ShadingType 2`) in an
+/// already-resolved `color_space` (a Device name, or a Separation/DeviceN
+/// array whose indirect objects were allocated in `document`).
+///
+/// Prefer [`axial_shading`] unless the colour space has already been
+/// written into a resource; this form is for callers such as the drawing
+/// lowerer that build the shading without a document at hand.
+pub fn axial_shading_value(
+    color_space: Value,
+    coords: [f64; 4],
+    stops: &[InkGradientStop],
+    extend: [bool; 2],
+) -> Result<Value> {
+    shading_result(2, color_space, &coords, stops, extend, "Shading")
 }
 
 /// Build an axial shading dictionary (`/ShadingType 2`) over `stops`, in
@@ -685,25 +751,102 @@ pub fn axial_shading(
     stops: &[InkGradientStop],
     extend: [bool; 2],
 ) -> Result<Value> {
-    let function = stitching_function(stops).ok_or_else(|| Error::Validation {
-        field_name: Some("Shading".into()),
-        predicate_name: None,
-        message: "a shading needs at least one stop".into(),
-    })?;
     let color_space = space.color_space_value(document)?;
-    Ok(Value::Dictionary(vec![
-        (Value::name(b"ShadingType"), Value::Integer(2)),
-        (Value::name(b"ColorSpace"), color_space),
-        (
-            Value::name(b"Coords"),
-            Value::Array(coords.into_iter().map(Value::Real).collect()),
-        ),
-        (Value::name(b"Function"), function),
-        (
-            Value::name(b"Extend"),
-            Value::Array(vec![Value::Boolean(extend[0]), Value::Boolean(extend[1])]),
-        ),
-    ]))
+    axial_shading_value(color_space, coords, stops, extend)
+}
+
+/// Build a radial shading dictionary value (`/ShadingType 3`) in an
+/// already-resolved `color_space`. `coords` is
+/// `[x0 y0 r0 x1 y1 r1]`: the inner (start) circle and the outer (end)
+/// circle of the cone. The domain parameter runs from 0 on the inner
+/// circle to 1 on the outer one; `extend` pads beyond each circle's
+/// colour when true.
+///
+/// The shading is a direct dictionary (no objects are allocated); a
+/// DeviceN colour space's tint-transform stream must already exist.
+pub fn radial_shading_value(
+    color_space: Value,
+    coords: [f64; 6],
+    stops: &[InkGradientStop],
+    extend: [bool; 2],
+) -> Result<Value> {
+    if coords[2] < 0.0 || coords[5] < 0.0 {
+        return Err(Error::Validation {
+            field_name: Some("Shading".into()),
+            predicate_name: None,
+            message: "a radial shading circle has a negative radius".into(),
+        });
+    }
+    shading_result(3, color_space, &coords, stops, extend, "Shading")
+}
+
+/// Build a radial shading dictionary (`/ShadingType 3`) over `stops`, in
+/// `space`: from the inner circle `coords[0..3]` (`x0 y0 r0`) to the
+/// outer circle `coords[3..6]` (`x1 y1 r1`).
+///
+/// The outer circle is the one the gradient stops' end colour sits on;
+/// a focal point offset from the centre is the inner circle's centre
+/// with radius 0. Stop opacity is not encoded; apply it with an ExtGState.
+pub fn radial_shading(
+    document: &mut Document,
+    space: &InkSpace,
+    coords: [f64; 6],
+    stops: &[InkGradientStop],
+    extend: [bool; 2],
+) -> Result<Value> {
+    let color_space = space.color_space_value(document)?;
+    radial_shading_value(color_space, coords, stops, extend)
+}
+
+/// A shading pattern dictionary (`/PatternType 2`, ISO 32000-2 §8.7.4.3)
+/// over `shading`: `/Type /Pattern /PatternType 2 /Shading <shading>` and
+/// the optional pattern `Matrix` `[a b c d e f]`, which maps pattern
+/// space to the current user space when the pattern is selected with
+/// `/Pattern cs /name scn`.
+pub fn shading_pattern(shading: Value, matrix: Option<[f64; 6]>) -> Value {
+    let mut entries = vec![
+        (Value::name(b"Type"), Value::name(b"Pattern")),
+        (Value::name(b"PatternType"), Value::Integer(2)),
+        (Value::name(b"Shading"), shading),
+    ];
+    if let Some(matrix) = matrix {
+        entries.push((
+            Value::name(b"Matrix"),
+            Value::Array(matrix.into_iter().map(Value::Real).collect()),
+        ));
+    }
+    Value::Dictionary(entries)
+}
+
+/// Add `shading` as a `/PatternType 2` shading pattern named `name` in the
+/// page's `/Pattern` resources, and return the pattern object number.
+/// Select it for filling with `/Pattern cs /<name> scn` before the
+/// painting operator.
+pub fn set_page_shading_pattern(
+    document: &mut Document,
+    page_index: usize,
+    name: &[u8],
+    shading: Value,
+    matrix: Option<[f64; 6]>,
+) -> Result<i64> {
+    if name.is_empty() {
+        return Err(Error::Validation {
+            field_name: Some("Pattern".into()),
+            predicate_name: None,
+            message: "a shading pattern resource needs a name".into(),
+        });
+    }
+    let oid = next_oid(document);
+    let pattern = shading_pattern(shading, matrix);
+    document.insert(Object::indirect(pattern, oid, 0));
+    set_page_resource(
+        document,
+        page_index,
+        b"Pattern",
+        name,
+        Value::Reference { oid, gen: 0 },
+    )?;
+    Ok(oid)
 }
 
 #[cfg(test)]
@@ -1160,5 +1303,345 @@ mod tests {
             [true, true],
         );
         assert!(result.is_err());
+    }
+
+    /// Evaluate a PDF Type 2 exponential function (N = 1) or a Type 3
+    /// stitching function over it at parameter `t` in `[0, 1]`.
+    fn evaluate_function(function: &Value, t: f64) -> Vec<f64> {
+        match function.get(b"FunctionType") {
+            Some(Value::Integer(2)) => {
+                let numbers = |key: &[u8]| -> Vec<f64> {
+                    let Some(Value::Array(items)) = function.get(key) else {
+                        panic!("a Type 2 function has {key:?}");
+                    };
+                    items
+                        .iter()
+                        .map(|value| match value {
+                            Value::Integer(n) => *n as f64,
+                            Value::Real(n) => *n,
+                            other => panic!("non-number {other:?}"),
+                        })
+                        .collect()
+                };
+                let c0 = numbers(b"C0");
+                let c1 = numbers(b"C1");
+                let n = match function.get(b"N") {
+                    Some(Value::Integer(n)) => *n as f64,
+                    Some(Value::Real(n)) => *n,
+                    other => panic!("a Type 2 function has N: {other:?}"),
+                };
+                c0.iter()
+                    .zip(&c1)
+                    .map(|(a, b)| a + t.powf(n) * (b - a))
+                    .collect()
+            }
+            Some(Value::Integer(3)) => {
+                let real = |value: &Value| match value {
+                    Value::Integer(n) => *n as f64,
+                    Value::Real(n) => *n,
+                    other => panic!("non-number {other:?}"),
+                };
+                let Some(Value::Array(bounds)) = function.get(b"Bounds") else {
+                    panic!("a stitching function has Bounds");
+                };
+                let Some(Value::Array(encode)) = function.get(b"Encode") else {
+                    panic!("a stitching function has Encode");
+                };
+                let Some(Value::Array(functions)) = function.get(b"Functions") else {
+                    panic!("a stitching function has Functions");
+                };
+                let mut lower = 0.0;
+                for (index, function) in functions.iter().enumerate() {
+                    let upper = bounds.get(index).map_or(1.0, real);
+                    if t <= upper || index + 1 == functions.len() {
+                        let e0 = real(&encode[index * 2]);
+                        let e1 = real(&encode[index * 2 + 1]);
+                        let local = if upper > lower {
+                            e0 + (t - lower) / (upper - lower) * (e1 - e0)
+                        } else {
+                            e0
+                        };
+                        return evaluate_function(function, local);
+                    }
+                    lower = upper;
+                }
+                panic!("a stitching function has a segment")
+            }
+            other => panic!("unexpected function type {other:?}"),
+        }
+    }
+
+    fn cmyk_stops() -> Vec<InkGradientStop> {
+        vec![
+            InkGradientStop {
+                offset: 0.0,
+                tints: vec![1.0, 0.0, 0.0, 0.0],
+                opacity: 1.0,
+            },
+            InkGradientStop {
+                offset: 0.25,
+                tints: vec![0.0, 1.0, 0.0, 0.0],
+                opacity: 1.0,
+            },
+            InkGradientStop {
+                offset: 1.0,
+                tints: vec![0.0, 0.0, 1.0, 0.0],
+                opacity: 1.0,
+            },
+        ]
+    }
+
+    #[test]
+    fn radial_shading_stitches_its_stops() {
+        let mut document = Document::default();
+        let stops = cmyk_stops();
+        let shading = radial_shading(
+            &mut document,
+            &InkSpace::DeviceCmyk,
+            [40.0, 50.0, 5.0, 50.0, 60.0, 100.0],
+            &stops,
+            [false, true],
+        )
+        .unwrap();
+        assert_eq!(shading.get(b"ShadingType"), Some(&Value::Integer(3)));
+        assert_eq!(
+            shading.get(b"ColorSpace"),
+            Some(&Value::name(b"DeviceCMYK"))
+        );
+        assert_eq!(
+            shading.get(b"Coords"),
+            Some(&Value::Array(vec![
+                Value::Real(40.0),
+                Value::Real(50.0),
+                Value::Real(5.0),
+                Value::Real(50.0),
+                Value::Real(60.0),
+                Value::Real(100.0),
+            ]))
+        );
+        assert_eq!(
+            shading.get(b"Extend"),
+            Some(&Value::Array(vec![
+                Value::Boolean(false),
+                Value::Boolean(true)
+            ]))
+        );
+        let function = shading.get(b"Function").unwrap();
+        assert_eq!(function.get(b"FunctionType"), Some(&Value::Integer(3)));
+        assert_eq!(
+            function.get(b"Bounds"),
+            Some(&Value::Array(vec![Value::Real(0.25)]))
+        );
+        assert_eq!(
+            function.get(b"Encode"),
+            Some(&Value::Array(vec![
+                Value::Real(0.0),
+                Value::Real(1.0),
+                Value::Real(0.0),
+                Value::Real(1.0),
+            ]))
+        );
+        // The function is evaluated, not just read: t = 0 is cyan, t = 0.25
+        // is magenta, t = 1 is yellow, and between stops it interpolates.
+        let at = |t: f64| evaluate_function(function, t);
+        assert_eq!(at(0.0), vec![1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(at(0.25), vec![0.0, 1.0, 0.0, 0.0]);
+        assert_eq!(at(1.0), vec![0.0, 0.0, 1.0, 0.0]);
+        let mid = at(0.125);
+        for (got, want) in mid.iter().zip([0.5, 0.5, 0.0, 0.0]) {
+            assert!((got - want).abs() < 1e-9, "{got} != {want}");
+        }
+        let mid = at(0.625);
+        for (got, want) in mid.iter().zip([0.0, 0.5, 0.5, 0.0]) {
+            assert!((got - want).abs() < 1e-9, "{got} != {want}");
+        }
+    }
+
+    #[test]
+    fn radial_shading_takes_its_ink_space_and_single_stop() {
+        let mut document = Document::default();
+        let space = InkSpace::separation("Spot Red", [0.0, 1.0, 1.0, 0.0]);
+        let stop = InkGradientStop {
+            offset: 0.0,
+            tints: vec![0.4],
+            opacity: 1.0,
+        };
+        let shading = radial_shading(
+            &mut document,
+            &space,
+            [0.0, 0.0, 0.0, 10.0, 10.0, 20.0],
+            &[stop],
+            [true, true],
+        )
+        .unwrap();
+        assert_eq!(shading.get(b"ShadingType"), Some(&Value::Integer(3)));
+        let Some(Value::Array(color_space)) = shading.get(b"ColorSpace") else {
+            panic!("a Separation colour space");
+        };
+        assert_eq!(color_space[0], Value::name(b"Separation"));
+        assert_eq!(color_space[1], Value::name(b"Spot Red"));
+        let function = shading.get(b"Function").unwrap();
+        assert_eq!(function.get(b"FunctionType"), Some(&Value::Integer(2)));
+        assert_eq!(
+            function.get(b"C0"),
+            Some(&Value::Array(vec![Value::Real(0.4)]))
+        );
+        assert_eq!(
+            function.get(b"C1"),
+            Some(&Value::Array(vec![Value::Real(0.4)]))
+        );
+    }
+
+    #[test]
+    fn radial_shading_validates_its_coordinates() {
+        let mut document = Document::default();
+        let stops = cmyk_stops();
+        let negative = radial_shading(
+            &mut document,
+            &InkSpace::DeviceCmyk,
+            [0.0, 0.0, -1.0, 10.0, 10.0, 20.0],
+            &stops,
+            [true, true],
+        );
+        assert!(matches!(negative, Err(Error::Validation { .. })));
+        let non_finite = radial_shading(
+            &mut document,
+            &InkSpace::DeviceCmyk,
+            [0.0, 0.0, 0.0, f64::NAN, 10.0, 20.0],
+            &stops,
+            [true, true],
+        );
+        assert!(matches!(non_finite, Err(Error::Validation { .. })));
+        let no_stops = radial_shading(
+            &mut document,
+            &InkSpace::DeviceCmyk,
+            [0.0, 0.0, 0.0, 10.0, 10.0, 20.0],
+            &[],
+            [true, true],
+        );
+        assert!(matches!(no_stops, Err(Error::Validation { .. })));
+    }
+
+    #[test]
+    fn shading_function_exposes_the_stitched_function() {
+        let stops = cmyk_stops();
+        let function = shading_function(&stops).unwrap();
+        assert_eq!(function.get(b"FunctionType"), Some(&Value::Integer(3)));
+        assert!(shading_function(&[]).is_none());
+    }
+
+    fn page_document() -> Document {
+        let mut document = Document::default();
+        document.insert(Object::indirect(
+            Value::Dictionary(vec![
+                (Value::name(b"Type"), Value::name(b"Catalog")),
+                (Value::name(b"Pages"), Value::Reference { oid: 2, gen: 0 }),
+            ]),
+            1,
+            0,
+        ));
+        document.insert(Object::indirect(
+            Value::Dictionary(vec![
+                (Value::name(b"Type"), Value::name(b"Pages")),
+                (
+                    Value::name(b"Kids"),
+                    Value::Array(vec![Value::Reference { oid: 3, gen: 0 }]),
+                ),
+                (Value::name(b"Count"), Value::Integer(1)),
+            ]),
+            2,
+            0,
+        ));
+        document.insert(Object::indirect(
+            Value::Dictionary(vec![
+                (Value::name(b"Type"), Value::name(b"Page")),
+                (Value::name(b"Parent"), Value::Reference { oid: 2, gen: 0 }),
+                (
+                    Value::name(b"MediaBox"),
+                    Value::Array(vec![
+                        Value::Integer(0),
+                        Value::Integer(0),
+                        Value::Integer(200),
+                        Value::Integer(200),
+                    ]),
+                ),
+            ]),
+            3,
+            0,
+        ));
+        document.trailer = Some(Value::Dictionary(vec![(
+            Value::name(b"Root"),
+            Value::Reference { oid: 1, gen: 0 },
+        )]));
+        document
+    }
+
+    #[test]
+    fn a_shading_pattern_is_a_page_resource_and_round_trips() {
+        let mut document = page_document();
+        let stops = cmyk_stops();
+        let shading = radial_shading(
+            &mut document,
+            &InkSpace::DeviceCmyk,
+            [0.0, 0.0, 0.0, 50.0, 50.0, 30.0],
+            &stops,
+            [true, true],
+        )
+        .unwrap();
+        let oid = set_page_shading_pattern(
+            &mut document,
+            0,
+            b"P0",
+            shading,
+            Some([30.0, 0.0, 0.0, -30.0, 50.0, 50.0]),
+        )
+        .unwrap();
+        assert!(oid > 0);
+        let pattern = &document.object(oid, 0).unwrap().value;
+        assert_eq!(pattern.get(b"PatternType"), Some(&Value::Integer(2)));
+        assert_eq!(pattern.get(b"Type"), Some(&Value::name(b"Pattern")));
+        assert_eq!(
+            pattern.get(b"Matrix"),
+            Some(&Value::Array(vec![
+                Value::Real(30.0),
+                Value::Real(0.0),
+                Value::Real(0.0),
+                Value::Real(-30.0),
+                Value::Real(50.0),
+                Value::Real(50.0),
+            ]))
+        );
+        assert_eq!(
+            pattern
+                .get(b"Shading")
+                .and_then(|shading| shading.get(b"ShadingType")),
+            Some(&Value::Integer(3))
+        );
+        let empty = set_page_shading_pattern(&mut document, 0, b"", Value::Null, None);
+        assert!(matches!(empty, Err(Error::Validation { .. })));
+
+        let bytes = crate::writer::write(&document).unwrap();
+        let parsed = crate::parse(&bytes).unwrap();
+        let page = parsed.page(0).unwrap();
+        let resource = page.resource(b"Pattern", b"P0").unwrap();
+        assert_eq!(resource.get(b"PatternType"), Some(&Value::Integer(2)));
+        let shading = resource.get(b"Shading").unwrap();
+        assert_eq!(shading.get(b"ShadingType"), Some(&Value::Integer(3)));
+        let Some(Value::Array(coords)) = shading.get(b"Coords") else {
+            panic!("the shading keeps its Coords");
+        };
+        let coords: Vec<f64> = coords
+            .iter()
+            .map(|value| match value {
+                Value::Integer(n) => *n as f64,
+                Value::Real(n) => *n,
+                other => panic!("non-number {other:?}"),
+            })
+            .collect();
+        assert_eq!(coords, vec![0.0, 0.0, 0.0, 50.0, 50.0, 30.0]);
+        let function = shading.get(b"Function").unwrap();
+        assert_eq!(function.get(b"FunctionType"), Some(&Value::Integer(3)));
+        let at = |t: f64| evaluate_function(function, t);
+        assert_eq!(at(0.25), vec![0.0, 1.0, 0.0, 0.0]);
     }
 }

@@ -5,8 +5,14 @@ Licensed under the BSD 3-Clause License (LICENSE.txt).
 Third-party material
 
 Portions of the prepress support (crates/pdf/src/prepress: page boxes and
-box-nesting rules, printer's marks, ink colour spaces and the gradient ink
-planner, graphics states, optional-content groups, the colour conversion
+box-nesting rules, printer's marks (including the page-information/slug
+text layout rules in marks.rs, from DesignCraft crates/pdf/src/marks.rs),
+ink colour spaces and the gradient ink planner (including the radial
+gradient lowering rules in eikogram.rs, from DesignCraft
+crates/pdf/src/export/paint.rs), graphics states, optional-content groups,
+the AcroForm form fields, widget appearance rules and URI/GoTo actions in
+forms.rs (from DesignCraft crates/pdf/src/forms.rs and forms/actions.rs),
+the colour conversion
 lane into a destination CMYK profile and the DefaultCMYK/DefaultRGB
 resource scopes in color.rs (from DesignCraft crates/pdf/src/color_out.rs
 and default_cmyk.rs), the PDF/X-1a:2003 preparation and flattening rules in
