@@ -36,6 +36,7 @@
 use crate::error::{Error, Result};
 use crate::model::{Document, Object, Value};
 
+pub mod attachments;
 pub mod boxes;
 pub mod graphics;
 pub mod inks;
@@ -43,6 +44,7 @@ pub mod marks;
 pub mod ocg;
 pub mod pdfx;
 
+pub use attachments::{add_attachments, AfRelationship, EmbeddedFileDescriptor};
 pub use boxes::{
     box_nesting_issues, boxes_for_trim, page_boxes, page_has_trim_box, set_page_boxes, Bleed,
     Boxes, Rect,
