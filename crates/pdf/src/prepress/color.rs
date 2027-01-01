@@ -4996,11 +4996,11 @@ mod tests {
             2,
             0,
         ));
-        let mut page = vec![
-            ("Type".to_string(), name("Page")),
-            ("Parent".to_string(), ref_to(2)),
+        let mut page: Vec<(&str, Value)> = vec![
+            ("Type", name("Page")),
+            ("Parent", ref_to(2)),
             (
-                "MediaBox".to_string(),
+                "MediaBox",
                 Value::Array(vec![
                     Value::Integer(0),
                     Value::Integer(0),
@@ -5009,7 +5009,7 @@ mod tests {
                 ]),
             ),
             (
-                "TrimBox".to_string(),
+                "TrimBox",
                 Value::Array(vec![
                     Value::Integer(10),
                     Value::Integer(10),
@@ -5019,20 +5019,12 @@ mod tests {
             ),
         ];
         if let Some(resources) = resources {
-            page.push(("Resources".to_string(), resources));
+            page.push(("Resources", resources));
         }
         if content.is_some() {
-            page.push(("Contents".to_string(), ref_to(4)));
+            page.push(("Contents", ref_to(4)));
         }
-        document.insert(Object::indirect(
-            val_dict(
-                page.into_iter()
-                    .map(|(k, v)| (k.leak() as &str, v))
-                    .collect(),
-            ),
-            3,
-            0,
-        ));
+        document.insert(Object::indirect(val_dict(page), 3, 0));
         if let Some(content) = content {
             document.insert(Object::indirect(
                 Value::Stream {
