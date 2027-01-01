@@ -340,19 +340,31 @@ fn cff_dict_small(value: i32) -> Vec<u8> {
     }
 }
 
+/// A Type 2 charstring integer operand (the `28` shortint form for values
+/// outside the one-byte range, not the DICT-only 32-bit `29` form).
+fn cff_t2_int(value: i32) -> Vec<u8> {
+    if (-107..=107).contains(&value) {
+        vec![(value + 139) as u8]
+    } else {
+        let mut out = vec![28];
+        out.extend_from_slice(&(value as i16).to_be_bytes());
+        out
+    }
+}
+
 /// A Type 2 charstring drawing a rectangular outline; the leading
 /// operand is the glyph width in the font's charstring units.
 fn cff_charstring(advance: i32, width: i32, height: i32) -> Vec<u8> {
     let mut cs = Vec::new();
-    cs.extend(cff_dict_small(advance));
-    cs.extend(cff_dict_small(5));
-    cs.extend(cff_dict_small(5));
+    cs.extend(cff_t2_int(advance));
+    cs.extend(cff_t2_int(5));
+    cs.extend(cff_t2_int(5));
     cs.push(21); // rmoveto
-    cs.extend(cff_dict_small(width));
+    cs.extend(cff_t2_int(width));
     cs.push(6); // hlineto
-    cs.extend(cff_dict_small(height));
+    cs.extend(cff_t2_int(height));
     cs.push(7); // vlineto
-    cs.extend(cff_dict_small(-width));
+    cs.extend(cff_t2_int(-width));
     cs.push(6); // hlineto
     cs.push(14); // endchar
     cs

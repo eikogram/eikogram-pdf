@@ -3262,7 +3262,9 @@ fn convert_samples(
                 }
                 16 => {
                     let mut input: Vec<u16> = raw
-                        .chunks_exact(2)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|b| u16::from_be_bytes([b[0], b[1]]))
                         .collect();
                     if !input.len().is_multiple_of(components) {
@@ -3299,7 +3301,9 @@ fn convert_samples(
                 }
                 16 => {
                     let mut input: Vec<u16> = raw
-                        .chunks_exact(2)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|b| u16::from_be_bytes([b[0], b[1]]))
                         .collect();
                     apply_decode_16(&mut input, components, decode);

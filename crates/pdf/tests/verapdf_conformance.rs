@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use eikogram_pdf::model::{Document, Object, Value};
+use eikogram_pdf::prepress::{add_attachments, AfRelationship, EmbeddedFileDescriptor};
 use eikogram_pdf::writer::{self, Conformance, PdfA4Level, WtpdfLevel};
 
 fn minimal_document() -> Document {
@@ -101,7 +102,20 @@ fn write_conforming_output_passes_the_verapdf_profiles() {
     fs::create_dir_all(&directory).expect("temp directory is writable");
 
     for flavour in ["4", "4e", "4f", "ua2", "wt1r", "wt1a"] {
-        let bytes = writer::write_conforming(&minimal_document(), conformance_for(flavour))
+        let mut document = minimal_document();
+        if flavour == "4f" {
+            add_attachments(
+                &mut document,
+                &[EmbeddedFileDescriptor::new(
+                    "receipt.json",
+                    br#"{"ok":true}"#.to_vec(),
+                    "application/json",
+                )
+                .with_af_relationship(AfRelationship::Data)],
+            )
+            .expect("the PDF/A-4f attachment adds");
+        }
+        let bytes = writer::write_conforming(&document, conformance_for(flavour))
             .expect("write_conforming succeeds");
         let path = directory.join(format!("conformance-{flavour}.pdf"));
         fs::write(&path, &bytes).expect("fixture is writable");

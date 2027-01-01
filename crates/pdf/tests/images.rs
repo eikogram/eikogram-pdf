@@ -67,7 +67,9 @@ fn drawing_with(images: Vec<(Raster, (f64, f64, f64, f64))>) -> Drawing {
 fn png_rgb(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
     assert_eq!(rgb.len(), (width * height * 3) as usize);
     let rgba: Vec<u8> = rgb
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
         .collect();
     eikopixel_png::encode_rgba8(width, height, &rgba).expect("PNG encode")
@@ -422,7 +424,9 @@ fn decodable_formats_embed_as_lossless_flate() {
     let rgb = vec![200, 30, 40, 10, 220, 80, 30, 40, 200, 250, 240, 20];
     let surface = Surface::from_rgb8(2, 2, rgb.clone()).unwrap();
     let rgba: Vec<u8> = rgb
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
         .collect();
     let rgba_surface = Surface::from_rgba8(2, 2, rgba).unwrap();
@@ -1317,11 +1321,11 @@ fn alpha_weighted_downsampling_does_not_darken_transparent_edges() {
         let raw = inflate(&prepared.data);
         let alpha = inflate(&prepared.smask.as_ref().expect("SMask").data);
         let mut visible = 0;
-        for (pixel, &a) in raw.chunks_exact(3).zip(&alpha) {
+        for (pixel, &a) in raw.as_chunks::<3>().0.iter().zip(&alpha) {
             if a > 0 {
                 visible += 1;
                 assert_eq!(
-                    pixel,
+                    *pixel,
                     [255, 255, 0],
                     "{method:?}: pixel {pixel:?} alpha {a}"
                 );
@@ -1636,7 +1640,7 @@ fn exif_orientation_is_applied_before_downsampling_a_jpeg() {
     assert!(codes(&prepared.loss).contains(&"image-resampled"));
     let raw = inflate(&prepared.data);
     assert_eq!(raw.len(), 6);
-    for pixel in raw.chunks_exact(3) {
+    for pixel in raw.as_chunks::<3>().0.iter() {
         assert!(
             pixel[0] > 200 && pixel[1] < 60 && pixel[2] < 60,
             "expected upright red samples, got {pixel:?}"
