@@ -542,19 +542,6 @@ pub fn write_pdfx4(
     crate::writer::write(&output)
 }
 
-/// Why `document` cannot be written as PDF/X-1a:2003 without flattening
-/// or colour conversion: transparency in any form and non-CMYK/spot
-/// colour. Empty when the document is eligible.
-fn pdfx1a_blockers(document: &Document) -> Vec<String> {
-    let mut issues = transparency_issues(document);
-    issues.extend(x1a_colour_space_issues(document));
-    issues.extend(rgb_usage_issues(
-        document,
-        "PDF/X-1a allows only DeviceCMYK, DeviceGray, Separation and DeviceN",
-    ));
-    dedup(issues)
-}
-
 fn dedup(items: Vec<String>) -> Vec<String> {
     let mut out = Vec::new();
     for item in items {
@@ -634,60 +621,125 @@ fn transparency_issues(document: &Document) -> Vec<String> {
     issues
 }
 
-/// The first name of a colour-space array when it is one PDF/X-1a does
-/// not allow (calibrated or ICC-based colour).
-fn disallowed_colour_space(document: &Document, value: &Value) -> Option<String> {
+/// The first name of a colour-space array, resolved.
+fn colour_space_family(document: &Document, value: &Value) -> Option<String> {
     let resolved = resolve(document, value)?;
     let Value::Array(items) = resolved else {
         return None;
     };
-    let Some(Value::Name(first)) = items.first() else {
+    let Some(Value::Name(first)) = items.first().and_then(|item| resolve(document, item)) else {
         return None;
     };
-    matches!(
-        first.as_slice(),
-        b"ICCBased" | b"CalRGB" | b"CalGray" | b"Lab"
-    )
-    .then(|| String::from_utf8_lossy(first).into_owned())
+    Some(String::from_utf8_lossy(first).into_owned())
 }
 
-fn x1a_colour_space_issues(document: &Document) -> Vec<String> {
-    fn scan_entries(
-        document: &Document,
-        entries: &[(Value, Value)],
-        depth: usize,
-        issues: &mut Vec<String>,
-    ) {
-        for (key, entry) in entries {
-            if matches!(key, Value::Name(name) if name == b"ColorSpace") {
-                if let Some(name) = disallowed_colour_space(document, entry) {
-                    let what = format!("a {name} colour space is not allowed in PDF/X-1a");
-                    if !issues.contains(&what) {
-                        issues.push(what);
-                    }
-                }
-            }
-            scan(document, entry, depth + 1, issues);
-        }
+/// Whether a Separation/DeviceN alternate space is allowed in PDF/X-1a
+/// (DeviceCMYK, DeviceGray, or a Separation/DeviceN over one). Returns the
+/// disallowed alternate's name when it is not.
+fn x1a_disallowed_alternate(document: &Document, value: &Value, depth: usize) -> Option<String> {
+    if depth > 8 {
+        return Some("nested".into());
     }
+    let resolved = resolve(document, value)?;
+    match resolved {
+        Value::Name(name) => match name.as_slice() {
+            b"DeviceCMYK" | b"CMYK" | b"DeviceGray" | b"G" => None,
+            other => Some(String::from_utf8_lossy(other).into_owned()),
+        },
+        Value::Array(items) => {
+            let family = colour_space_family(document, resolved)?;
+            match family.as_str() {
+                "Separation" | "DeviceN" => items
+                    .get(2)
+                    .and_then(|alt| x1a_disallowed_alternate(document, alt, depth + 1)),
+                other => Some(other.to_string()),
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The PDF/X-1a colour-space findings: ICC-based and calibrated colour
+/// spaces, a Separation/DeviceN alternate outside DeviceCMYK/DeviceGray,
+/// an NChannel DeviceN attribute, and an Indexed base over a disallowed
+/// space.
+fn x1a_colour_space_issues(document: &Document) -> Vec<String> {
     fn scan(document: &Document, value: &Value, depth: usize, issues: &mut Vec<String>) {
         if depth > 16 {
             return;
         }
         match value {
-            Value::Dictionary(entries) => scan_entries(document, entries, depth, issues),
+            Value::Dictionary(entries) => {
+                for (_, entry) in entries {
+                    scan(document, entry, depth + 1, issues);
+                }
+            }
             Value::Array(items) => {
+                if let Some(family) = colour_space_family(document, value) {
+                    match family.as_str() {
+                        "ICCBased" => push(
+                            issues,
+                            "an ICC-based (ICCBased) colour space is not allowed in PDF/X-1a",
+                        ),
+                        "CalRGB" | "CalGray" | "Lab" => push(
+                            issues,
+                            format!("a {family} colour space is not allowed in PDF/X-1a"),
+                        ),
+                        "Separation" | "DeviceN" => {
+                            if let Some(alt) = items.get(2) {
+                                if let Some(what) = x1a_disallowed_alternate(document, alt, 0) {
+                                    push(
+                                        issues,
+                                        format!(
+                                            "a Separation or DeviceN alternate space ({what}) is not allowed in PDF/X-1a"
+                                        ),
+                                    );
+                                }
+                            }
+                            if family == "DeviceN" {
+                                let nchannel = items
+                                    .get(4)
+                                    .and_then(|item| resolve(document, item))
+                                    .and_then(|attributes| attributes.get(b"Subtype"))
+                                    .is_some_and(|subtype| {
+                                        matches!(subtype, Value::Name(name) if name == b"NChannel")
+                                    });
+                                if nchannel {
+                                    push(
+                                        issues,
+                                        "an NChannel DeviceN colour space is not allowed in PDF/X-1a",
+                                    );
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 for item in items {
                     scan(document, item, depth + 1, issues);
                 }
             }
-            Value::Stream { dict, .. } => scan_entries(document, dict, depth, issues),
+            Value::Stream { dict, .. } => {
+                for (_, entry) in dict {
+                    scan(document, entry, depth + 1, issues);
+                }
+            }
             _ => {}
         }
     }
+    fn push(issues: &mut Vec<String>, issue: impl Into<String>) {
+        let issue = issue.into();
+        if !issues.contains(&issue) {
+            issues.push(issue);
+        }
+    }
     let mut issues = Vec::new();
-    for object in document.objects.values() {
-        scan(document, &object.value, 0, &mut issues);
+    let mut oids: Vec<i64> = document.objects.keys().copied().collect();
+    oids.sort_unstable();
+    for oid in oids {
+        if let Some(object) = document.object(oid, 0) {
+            scan(document, &object.value, 0, &mut issues);
+        }
     }
     dedup(issues)
 }
@@ -698,11 +750,13 @@ fn x1a_colour_space_issues(document: &Document) -> Vec<String> {
 /// `PDF/X-1:2003`, `GTS_PDFXConformance` `PDF/X-1a:2003`, `/Trapped
 /// /False`) and the XMP packet.
 ///
-/// The document must be already free of transparency and of colour other
-/// than DeviceCMYK, DeviceGray, Separation and DeviceN: this crate has no
-/// flattener, so a document with transparency, RGB or calibrated colour
-/// is refused with the blockers named. Run [`check_pdfx1a`] on the result
-/// for the remaining checks.
+/// The document is prepared through [`super::pdfx1a::prepare_pdfx1a`]
+/// first: RGB and calibrated colour is converted into the intent's CMYK,
+/// spot inks and overprint are preserved, and the tractable transparency
+/// cases (no-op ExtGState entries, opaque transparency groups, opaque
+/// image soft masks) are flattened. A document with remaining transparency
+/// or unconvertible colour is refused with the typed blockers named. Run
+/// [`check_pdfx1a`] on the result for the remaining checks.
 pub fn write_pdfx1a(
     document: &Document,
     intent: &OutputIntent,
@@ -724,31 +778,21 @@ pub fn write_pdfx1a(
     }
     let _ = validate_icc_profile(&intent.profile, true, true)?;
     require_trim_boxes(document)?;
-    let blockers = pdfx1a_blockers(document);
-    if !blockers.is_empty() {
+    let mut output = document.clone();
+    let options = super::pdfx1a::Pdfx1aOptions::new(intent.clone());
+    let report = super::pdfx1a::prepare_pdfx1a(&mut output, &options)?;
+    if !report.blockers.is_empty() {
         return Err(Error::Validation {
             field_name: Some("PDF/X-1a".into()),
             predicate_name: None,
             message: format!(
-                "PDF/X-1a:2003 needs flattened CMYK content and this crate has no flattener: {}",
-                blockers.join("; ")
+                "PDF/X-1a:2003 needs flattened CMYK content: {}",
+                super::pdfx1a::blockers_message(&report)
             ),
         });
     }
-    let mut output = document.clone();
     output.version = Some("1.4".to_string());
-    let intent_oid = output_intent_value(&mut output, intent)?;
-    {
-        let catalog = catalog_entries_mut(&mut output)?;
-        put(
-            catalog,
-            b"OutputIntents",
-            Value::Array(vec![Value::Reference {
-                oid: intent_oid,
-                gen: 0,
-            }]),
-        );
-    }
+    // `prepare_pdfx1a` set the catalogue's output intent to `intent`.
     let title = document_title(&output);
     set_xmp_metadata(&mut output, &xmp_pdfx1a(&title, metadata_date))?;
     set_info_entry(
@@ -1286,7 +1330,7 @@ impl RgbScan {
 }
 
 /// Device-RGB use over every page, grouped by kind, formatted with `suffix`.
-fn rgb_usage_issues(document: &Document, suffix: &str) -> Vec<String> {
+pub(crate) fn rgb_usage_issues(document: &Document, suffix: &str) -> Vec<String> {
     let mut found: Vec<(String, Vec<usize>)> = Vec::new();
     let mut at: HashMap<String, usize> = HashMap::new();
     for (index, page) in document.pages().iter().enumerate() {
@@ -1451,7 +1495,7 @@ fn scan_unembedded_fonts(
     }
 }
 
-fn unembedded_font_issues(document: &Document, suffix: &str) -> Vec<String> {
+pub(crate) fn unembedded_font_issues(document: &Document, suffix: &str) -> Vec<String> {
     let mut found: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (index, page) in document.pages().iter().enumerate() {
         let Ok(bytes) = page.content_bytes() else {
@@ -1601,8 +1645,13 @@ pub fn check_pdfx1a(pdf: &[u8]) -> Vec<String> {
             .get(b"DestOutputProfile")
             .and_then(|profile| resolve(&document, profile))
         {
-            if icc_header(bytes).is_some_and(|header| header.version_major != 2) {
-                issues.push("the output intent's profile is not an ICC v2 profile".into());
+            if let Some(header) = icc_header(bytes) {
+                if header.version_major != 2 {
+                    issues.push(format!(
+                        "the output intent's profile is ICC v{}, and PDF/X-1a (PDF 1.4) allows only ICC v2 profiles",
+                        header.version_major
+                    ));
+                }
             }
         }
     }
@@ -1611,6 +1660,15 @@ pub fn check_pdfx1a(pdf: &[u8]) -> Vec<String> {
     }
     if info_text(&document, b"GTS_PDFXConformance").as_deref() != Some(PDFX1A_CONFORMANCE) {
         issues.push("the document information doesn't name PDF/X-1a:2003".into());
+    }
+    let trapped = document
+        .trailer
+        .as_ref()
+        .and_then(|trailer| trailer.get(b"Info"))
+        .and_then(|info| resolve(&document, info))
+        .and_then(|info| info.get(b"Trapped"));
+    if !matches!(trapped, Some(Value::Name(name)) if name == b"True" || name == b"False") {
+        issues.push("the document information needs /Trapped True or False".into());
     }
     let xmp = xmp_string(&document);
     if xmp
@@ -1643,7 +1701,11 @@ pub fn check_pdfx1a(pdf: &[u8]) -> Vec<String> {
     issues.extend(x1a_colour_space_issues(&document));
     issues.extend(rgb_usage_issues(
         &document,
-        "PDF/X-1a allows only DeviceCMYK, DeviceGray, Separation and DeviceN",
+        "PDF/X-1a allows only DeviceCMYK, DeviceGray, Separation and DeviceN; DeviceRGB is not allowed",
+    ));
+    issues.extend(unembedded_font_issues(
+        &document,
+        "PDF/X-1a needs every font used for visible text embedded",
     ));
     dedup(issues)
 }
