@@ -85,6 +85,13 @@ bytes across two runs.
   the structural default. The lens is the Rust conformance lens folded into
   this crate (it was the standalone `eikogram-pdf-conform` crate); the report
   model is `eikogram::diagnostics`.
+- Writes and checks prepress output (`prepress`): page boxes
+  (MediaBox/CropBox/BleedBox/TrimBox/ArtBox and the PDF/X box-nesting rules),
+  trim/bleed marks, registration targets and colour bars, `/Separation` and
+  `/DeviceN` ink colour spaces with spot/process gradient planning and axial
+  shadings, overprint/alpha/blend-mode graphics states and transparency
+  groups, ICC output intents, optional-content groups, and the PDF/X-4,
+  PDF/X-1a:2003 and PDF/A-2b writers with their checks.
 
 == Conformance lens
 
