@@ -1650,7 +1650,7 @@ fn try_index_rgba8(surface: &Surface) -> Result<Option<Surface>, ImageError> {
     let mut map: HashMap<[u8; 4], u8> = HashMap::new();
     let mut palette: Vec<PaletteEntry> = Vec::new();
     let mut indices = Vec::with_capacity(pixels.len() / 4);
-    for chunk in pixels.chunks_exact(4) {
+    for chunk in pixels.as_chunks::<4>().0.iter() {
         let key = [chunk[0], chunk[1], chunk[2], chunk[3]];
         let index = match map.get(&key) {
             Some(&index) => index,
@@ -1707,22 +1707,30 @@ fn is_neutral(surface: &Surface) -> Result<bool, ImageError> {
         ColorType::Rgb8 => Ok(surface
             .rgb8_pixels()
             .map_err(surface_error)?
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .all(|pixel| pixel[0] == pixel[1] && pixel[1] == pixel[2])),
         ColorType::Rgba8 => Ok(surface
             .rgba8_pixels()
             .map_err(surface_error)?
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|pixel| pixel[0] == pixel[1] && pixel[1] == pixel[2])),
         ColorType::Rgb16 => Ok(surface
             .rgb16_pixels()
             .map_err(surface_error)?
-            .chunks_exact(6)
+            .as_chunks::<6>()
+            .0
+            .iter()
             .all(|pixel| pixel[0..2] == pixel[2..4] && pixel[2..4] == pixel[4..6])),
         ColorType::Rgba16 => Ok(surface
             .rgba16_pixels()
             .map_err(surface_error)?
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .all(|pixel| pixel[0..2] == pixel[2..4] && pixel[2..4] == pixel[4..6])),
         _ => Ok(false),
     }
@@ -1739,17 +1747,23 @@ fn is_binary_opaque(surface: &Surface) -> Result<bool, ImageError> {
         ColorType::GrayAlpha8 => Ok(surface
             .gray_alpha8_pixels()
             .map_err(surface_error)?
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .all(|pixel| pixel[1] == 255 && binary(pixel[0], 255))),
         ColorType::Gray16 => Ok(surface
             .gray16_pixels()
             .map_err(surface_error)?
-            .chunks_exact(2)
-            .all(|pixel| pixel == [0, 0] || pixel == [255, 255])),
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == [0, 0] || *pixel == [255, 255])),
         ColorType::GrayAlpha16 => Ok(surface
             .gray_alpha16_pixels()
             .map_err(surface_error)?
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|pixel| {
                 pixel[2] == 255
                     && pixel[3] == 255
@@ -1758,12 +1772,16 @@ fn is_binary_opaque(surface: &Surface) -> Result<bool, ImageError> {
         ColorType::Rgb8 => Ok(surface
             .rgb8_pixels()
             .map_err(surface_error)?
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .all(|pixel| pixel[0] == pixel[1] && pixel[1] == pixel[2] && binary(pixel[0], 255))),
         ColorType::Rgba8 => Ok(surface
             .rgba8_pixels()
             .map_err(surface_error)?
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|pixel| {
                 pixel[3] == 255
                     && pixel[0] == pixel[1]
@@ -1773,7 +1791,9 @@ fn is_binary_opaque(surface: &Surface) -> Result<bool, ImageError> {
         ColorType::Rgb16 => Ok(surface
             .rgb16_pixels()
             .map_err(surface_error)?
-            .chunks_exact(6)
+            .as_chunks::<6>()
+            .0
+            .iter()
             .all(|pixel| {
                 let value = pixel[0] == 0 && pixel[1] == 0 || pixel[0] == 255 && pixel[1] == 255;
                 value && pixel[0..2] == pixel[2..4] && pixel[2..4] == pixel[4..6]
@@ -1781,7 +1801,9 @@ fn is_binary_opaque(surface: &Surface) -> Result<bool, ImageError> {
         ColorType::Rgba16 => Ok(surface
             .rgba16_pixels()
             .map_err(surface_error)?
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .all(|pixel| {
                 pixel[6] == 255
                     && pixel[7] == 255
@@ -1828,7 +1850,9 @@ fn to_gray_surface(surface: &Surface) -> Result<Surface, ImageError> {
             let pixels: Vec<u8> = surface
                 .rgb8_pixels()
                 .map_err(surface_error)?
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .map(|pixel| pixel[0])
                 .collect();
             Surface::from_gray8(surface.width, surface.height, pixels).map_err(surface_error)?
@@ -1837,7 +1861,9 @@ fn to_gray_surface(surface: &Surface) -> Result<Surface, ImageError> {
             let pixels: Vec<u8> = surface
                 .rgba8_pixels()
                 .map_err(surface_error)?
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .flat_map(|pixel| [pixel[0], pixel[3]])
                 .collect();
             Surface::from_gray_alpha8(surface.width, surface.height, pixels)
@@ -1847,7 +1873,9 @@ fn to_gray_surface(surface: &Surface) -> Result<Surface, ImageError> {
             let pixels: Vec<u8> = surface
                 .rgb16_pixels()
                 .map_err(surface_error)?
-                .chunks_exact(6)
+                .as_chunks::<6>()
+                .0
+                .iter()
                 .flat_map(|pixel| [pixel[0], pixel[1]])
                 .collect();
             Surface::from_gray16(surface.width, surface.height, pixels).map_err(surface_error)?
@@ -1856,7 +1884,9 @@ fn to_gray_surface(surface: &Surface) -> Result<Surface, ImageError> {
             let pixels: Vec<u8> = surface
                 .rgba16_pixels()
                 .map_err(surface_error)?
-                .chunks_exact(8)
+                .as_chunks::<8>()
+                .0
+                .iter()
                 .flat_map(|pixel| [pixel[0], pixel[1], pixel[6], pixel[7]])
                 .collect();
             Surface::from_gray_alpha16(surface.width, surface.height, pixels)
@@ -1880,22 +1910,30 @@ fn has_transparency(surface: &Surface) -> Result<bool, ImageError> {
         ColorType::Rgba8 => Ok(surface
             .rgba8_pixels()
             .map_err(surface_error)?
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|pixel| pixel[3] != 255)),
         ColorType::GrayAlpha8 => Ok(surface
             .gray_alpha8_pixels()
             .map_err(surface_error)?
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .any(|pixel| pixel[1] != 255)),
         ColorType::Rgba16 => Ok(surface
             .rgba16_pixels()
             .map_err(surface_error)?
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .any(|pixel| pixel[6] != 255 || pixel[7] != 255)),
         ColorType::GrayAlpha16 => Ok(surface
             .gray_alpha16_pixels()
             .map_err(surface_error)?
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|pixel| pixel[2] != 255 || pixel[3] != 255)),
         ColorType::Indexed8 => Ok(surface.palette.iter().any(|entry| entry.alpha != 255)),
         _ => Ok(false),
@@ -2081,9 +2119,19 @@ fn flatten_surface(surface: &Surface, transparent: bool) -> Result<Flattened, Im
         ),
         ColorType::GrayAlpha8 => {
             let pixels = surface.gray_alpha8_pixels().map_err(surface_error)?;
-            let raw: Vec<u8> = pixels.chunks_exact(2).map(|pixel| pixel[0]).collect();
+            let raw: Vec<u8> = pixels
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pixel| pixel[0])
+                .collect();
             let alpha: Vec<u8> = if transparent {
-                pixels.chunks_exact(2).map(|pixel| pixel[1]).collect()
+                pixels
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|pixel| pixel[1])
+                    .collect()
             } else {
                 Vec::new()
             };
@@ -2103,13 +2151,17 @@ fn flatten_surface(surface: &Surface, transparent: bool) -> Result<Flattened, Im
         ColorType::GrayAlpha16 => {
             let pixels = surface.gray_alpha16_pixels().map_err(surface_error)?;
             let raw: Vec<u8> = pixels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .flat_map(|pixel| [pixel[0], pixel[1]])
                 .collect();
             let alpha: Vec<u8> = if transparent {
                 smask_reduced_16 = true;
                 pixels
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|pixel| alpha16_to_u8(pixel[2], pixel[3]))
                     .collect()
             } else {
@@ -2131,11 +2183,18 @@ fn flatten_surface(surface: &Surface, transparent: bool) -> Result<Flattened, Im
         ColorType::Rgba8 => {
             let pixels = surface.rgba8_pixels().map_err(surface_error)?;
             let raw: Vec<u8> = pixels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
                 .collect();
             let alpha: Vec<u8> = if transparent {
-                pixels.chunks_exact(4).map(|pixel| pixel[3]).collect()
+                pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|pixel| pixel[3])
+                    .collect()
             } else {
                 Vec::new()
             };
@@ -2155,13 +2214,17 @@ fn flatten_surface(surface: &Surface, transparent: bool) -> Result<Flattened, Im
         ColorType::Rgba16 => {
             let pixels = surface.rgba16_pixels().map_err(surface_error)?;
             let raw: Vec<u8> = pixels
-                .chunks_exact(8)
+                .as_chunks::<8>()
+                .0
+                .iter()
                 .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], pixel[3], pixel[4], pixel[5]])
                 .collect();
             let alpha: Vec<u8> = if transparent {
                 smask_reduced_16 = true;
                 pixels
-                    .chunks_exact(8)
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
                     .map(|pixel| alpha16_to_u8(pixel[6], pixel[7]))
                     .collect()
             } else {
@@ -2474,7 +2537,9 @@ fn strip_opaque_alpha(surface: &Surface) -> Result<Surface, ImageError> {
             let pixels: Vec<u8> = surface
                 .rgba8_pixels()
                 .map_err(surface_error)?
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
                 .collect();
             Surface::from_rgb8(surface.width, surface.height, pixels).map_err(surface_error)?
@@ -2483,7 +2548,9 @@ fn strip_opaque_alpha(surface: &Surface) -> Result<Surface, ImageError> {
             let pixels: Vec<u8> = surface
                 .gray_alpha8_pixels()
                 .map_err(surface_error)?
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pixel| pixel[0])
                 .collect();
             Surface::from_gray8(surface.width, surface.height, pixels).map_err(surface_error)?
@@ -2492,7 +2559,9 @@ fn strip_opaque_alpha(surface: &Surface) -> Result<Surface, ImageError> {
             let pixels: Vec<u8> = surface
                 .rgba16_pixels()
                 .map_err(surface_error)?
-                .chunks_exact(8)
+                .as_chunks::<8>()
+                .0
+                .iter()
                 .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], pixel[3], pixel[4], pixel[5]])
                 .collect();
             Surface::from_rgb16(surface.width, surface.height, pixels).map_err(surface_error)?
@@ -2501,7 +2570,9 @@ fn strip_opaque_alpha(surface: &Surface) -> Result<Surface, ImageError> {
             let pixels: Vec<u8> = surface
                 .gray_alpha16_pixels()
                 .map_err(surface_error)?
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .flat_map(|pixel| [pixel[0], pixel[1]])
                 .collect();
             Surface::from_gray16(surface.width, surface.height, pixels).map_err(surface_error)?

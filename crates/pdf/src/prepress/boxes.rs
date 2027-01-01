@@ -217,10 +217,10 @@ pub fn set_page_boxes(document: &mut Document, page_index: usize, boxes: &Boxes)
 /// literal `null`, a number, a five-element array, ...).
 pub(crate) fn rect_array(document: &Document, value: &Value) -> Option<[f64; 4]> {
     let value = match value {
-        Value::Reference { oid, gen } => match document.object(*oid, *gen) {
-            Some(object) => &object.value,
-            None => return None,
-        },
+        Value::Reference { oid, gen } => {
+            let object = document.object(*oid, *gen)?;
+            &object.value
+        }
         other => other,
     };
     let Value::Array(items) = value else {
@@ -232,10 +232,10 @@ pub(crate) fn rect_array(document: &Document, value: &Value) -> Option<[f64; 4]>
     let mut out = [0.0; 4];
     for (slot, item) in out.iter_mut().zip(items) {
         let item = match item {
-            Value::Reference { oid, gen } => match document.object(*oid, *gen) {
-                Some(object) => &object.value,
-                None => return None,
-            },
+            Value::Reference { oid, gen } => {
+                let object = document.object(*oid, *gen)?;
+                &object.value
+            }
             other => other,
         };
         *slot = match item {

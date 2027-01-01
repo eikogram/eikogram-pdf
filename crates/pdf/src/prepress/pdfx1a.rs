@@ -507,7 +507,9 @@ fn smask_opaque(sdict: &[(Value, Value)], data: &[u8]) -> Option<bool> {
     let samples: Vec<f64> = match bits {
         8 => data.iter().map(|v| f64::from(*v) / 255.0).collect(),
         16 => data
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|b| f64::from(u16::from_be_bytes([b[0], b[1]])) / 65535.0)
             .collect(),
         1 => {
@@ -859,14 +861,12 @@ fn scan_transparency(document: &Document) -> Vec<Pdfx1aBlocker> {
                             );
                         }
                     }
-                    b"SMask" => {
-                        if !matches!(value, Value::Name(what) if what == b"None") {
-                            add_blocker(
-                                blockers,
-                                "transparency-soft-mask",
-                                "a soft mask is not allowed in PDF/X-1a".into(),
-                            );
-                        }
+                    b"SMask" if !matches!(value, Value::Name(what) if what == b"None") => {
+                        add_blocker(
+                            blockers,
+                            "transparency-soft-mask",
+                            "a soft mask is not allowed in PDF/X-1a".into(),
+                        );
                     }
                     _ => {}
                 }

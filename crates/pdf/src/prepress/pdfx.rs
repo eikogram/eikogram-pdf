@@ -604,10 +604,8 @@ fn transparency_issues(document: &Document) -> Vec<String> {
                             add("transparency is not allowed in PDF/X-1a");
                         }
                     }
-                    b"SMask" => {
-                        if !matches!(value, Value::Name(what) if what == b"None") {
-                            add("a soft mask is not allowed in PDF/X-1a");
-                        }
+                    b"SMask" if !matches!(value, Value::Name(what) if what == b"None") => {
+                        add("a soft mask is not allowed in PDF/X-1a");
                     }
                     _ => {}
                 }
