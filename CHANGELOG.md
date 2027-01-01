@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Prepress: embedded-file attachments API (`prepress::add_attachments`,
+  `EmbeddedFileDescriptor`, `AfRelationship`) writing `/EmbeddedFile`
+  streams, `/Filespec` (`/F`, `/UF`, `/AFRelationship`, `/EF`, `/Desc`,
+  `/Params` dates/size), the `/Names/EmbeddedFiles` name tree and the
+  catalogue `/AF` array; preserves existing attachments and replaces a
+  duplicate filename. PDF/A-4f (`write_conforming`/`write_pdfa4` with
+  `PdfA4Level::FileAttachments`) now requires and emits real caller-added
+  attachments instead of the previous placeholder file.
+
+
 All notable changes to `eikogram-pdf` are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 

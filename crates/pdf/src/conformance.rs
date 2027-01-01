@@ -348,8 +348,20 @@ mod tests {
             PdfA4Level::Engineering,
             PdfA4Level::FileAttachments,
         ] {
+            let mut source = minimal_document();
+            if level == PdfA4Level::FileAttachments {
+                crate::prepress::add_attachments(
+                    &mut source,
+                    &[crate::prepress::EmbeddedFileDescriptor::new(
+                        "attachment.txt",
+                        b"conformance attachment".to_vec(),
+                        "text/plain",
+                    )],
+                )
+                .unwrap();
+            }
             let document = round_trip(
-                &minimal_document(),
+                &source,
                 Conformance {
                     pdfa4: Some(level),
                     ..Conformance::default()

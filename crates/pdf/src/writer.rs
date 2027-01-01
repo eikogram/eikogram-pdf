@@ -312,9 +312,48 @@ impl Default for Conformance {
     }
 }
 
+/// Whether the catalogue already carries a non-empty
+/// `/Names/EmbeddedFiles` name tree (directly or through references).
+fn catalog_resolve_dict<'a>(
+    document: &'a Document,
+    value: Option<&'a Value>,
+    depth: usize,
+) -> Option<&'a Value> {
+    if depth > 4 {
+        return None;
+    }
+    match value {
+        Some(Value::Dictionary(_)) => value,
+        Some(Value::Reference { oid, gen }) => {
+            let object = document.object(*oid, *gen)?;
+            match &object.value {
+                Value::Dictionary(_) => Some(&object.value),
+                Value::Reference { .. } => {
+                    catalog_resolve_dict(document, Some(&object.value), depth + 1)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn catalog_has_embedded_files(document: &Document, root_oid: i64) -> bool {
+    let Some(catalog) = document.objects.get(&root_oid).map(|object| &object.value) else {
+        return false;
+    };
+    let Some(names) = catalog_resolve_dict(document, catalog.get(b"Names"), 0) else {
+        return false;
+    };
+    let Some(embedded) = catalog_resolve_dict(document, names.get(b"EmbeddedFiles"), 0) else {
+        return false;
+    };
+    matches!(embedded.get(b"Names"), Some(Value::Array(items)) if !items.is_empty())
+}
+
 /// Write `document` as a deterministic PDF 2.0 file declaring the given
 /// conformance. Adds the XMP metadata stream, the sRGB OutputIntent and
-/// the PDF/A-4f embedded file (PDF/A-4), and a tagged structure tree in
+/// the PDF/A-4f embedded files added by the caller (PDF/A-4), and a tagged structure tree in
 /// the PDF 2.0 namespace with MarkInfo, Lang and ViewerPreferences
 /// (PDF/UA-2 and WTPDF).
 pub fn write_conforming(document: &Document, conformance: Conformance) -> Result<Vec<u8>> {
@@ -372,48 +411,18 @@ pub fn write_conforming(document: &Document, conformance: Conformance) -> Result
         icc_oid = Some(oid);
     }
 
-    // PDF/A-4f requires an /EmbeddedFiles entry in the catalog's name
-    // dictionary (rule 6.9-5): one small embedded file plus its file
-    // specification.
-    let mut filespec_oid = None;
-    if conformance.pdfa4 == Some(PdfA4Level::FileAttachments) {
-        let attachment_oid = next_oid;
-        next_oid += 1;
-        let spec_oid = next_oid;
-        next_oid += 1;
-        document.insert(Object::indirect(
-            Value::Stream {
-                dict: vec![
-                    (Value::name(b"Type"), Value::name(b"EmbeddedFile")),
-                    (Value::name(b"Subtype"), Value::name(b"text/plain")),
-                ],
-                bytes: b"PDF/A-4f attachment\n".to_vec(),
-            },
-            attachment_oid,
-            0,
-        ));
-        document.insert(Object::indirect(
-            Value::Dictionary(vec![
-                (Value::name(b"Type"), Value::name(b"Filespec")),
-                (Value::name(b"F"), Value::string(b"attachment.txt")),
-                (Value::name(b"UF"), Value::string(b"attachment.txt")),
-                (Value::name(b"Desc"), Value::string(b"Attachment")),
-                (Value::name(b"AFRelationship"), Value::name(b"Unspecified")),
-                (
-                    Value::name(b"EF"),
-                    Value::Dictionary(vec![(
-                        Value::name(b"F"),
-                        Value::Reference {
-                            oid: attachment_oid,
-                            gen: 0,
-                        },
-                    )]),
-                ),
-            ]),
-            spec_oid,
-            0,
-        ));
-        filespec_oid = Some(spec_oid);
+    // PDF/A-4f requires a real embedded file in the catalogue's
+    // /Names/EmbeddedFiles name tree and /AF array (ISOTS 19005-4 rule
+    // 6.9-5). Callers add attachments with
+    // `prepress::add_attachments` before writing; the writer does not
+    // fabricate a placeholder file.
+    let has_attachments = catalog_has_embedded_files(&document, root_oid);
+    if conformance.pdfa4 == Some(PdfA4Level::FileAttachments) && !has_attachments {
+        return Err(Error::Validation {
+            field_name: Some("Names.EmbeddedFiles".into()),
+            predicate_name: None,
+            message: "PDF/A-4f needs at least one embedded file: call prepress::add_attachments(document, &descriptors) before write_conforming".into(),
+        });
     }
 
     // Tagged structure for PDF/UA-2 and WTPDF: a StructTreeRoot with a
@@ -544,25 +553,6 @@ pub fn write_conforming(document: &Document, conformance: Conformance) -> Result
             )]),
         ));
     }
-    if let Some(spec_oid) = filespec_oid {
-        entries.push((
-            Value::name(b"Names"),
-            Value::Dictionary(vec![(
-                Value::name(b"EmbeddedFiles"),
-                Value::Dictionary(vec![(
-                    Value::name(b"Names"),
-                    Value::Array(vec![
-                        Value::string(b"attachment.txt"),
-                        Value::Reference {
-                            oid: spec_oid,
-                            gen: 0,
-                        },
-                    ]),
-                )]),
-            )]),
-        ));
-    }
-
     write(&document)
 }
 
@@ -1386,7 +1376,20 @@ mod tests {
             PdfA4Level::Engineering,
             PdfA4Level::FileAttachments,
         ] {
-            let bytes = write_pdfa4(&minimal_document(), level).unwrap();
+            let mut source = minimal_document();
+            if level == PdfA4Level::FileAttachments {
+                crate::prepress::add_attachments(
+                    &mut source,
+                    &[crate::prepress::EmbeddedFileDescriptor::new(
+                        "attachment.txt",
+                        b"real attachment bytes".to_vec(),
+                        "text/plain",
+                    )
+                    .with_af_relationship(crate::prepress::AfRelationship::Supplement)],
+                )
+                .unwrap();
+            }
+            let bytes = write_pdfa4(&source, level).unwrap();
             let document = parse(&bytes).unwrap();
             let catalog = document.catalog().unwrap();
             assert!(catalog.get(b"Metadata").is_some());
@@ -1407,7 +1410,20 @@ mod tests {
                 .and_then(|names| names.get(b"EmbeddedFiles"))
                 .is_some();
             assert_eq!(has_embedded_files, level == PdfA4Level::FileAttachments);
+            if level == PdfA4Level::FileAttachments {
+                assert!(catalog.get(b"AF").is_some());
+                let raw = String::from_utf8_lossy(&bytes);
+                assert!(raw.contains("real attachment bytes") || raw.contains("attachment.txt"));
+            }
         }
+    }
+
+    #[test]
+    fn pdfa4f_without_attachments_is_refused() {
+        assert!(matches!(
+            write_pdfa4(&minimal_document(), PdfA4Level::FileAttachments),
+            Err(Error::Validation { .. })
+        ));
     }
 
     #[test]
