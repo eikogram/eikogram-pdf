@@ -58,10 +58,17 @@
 //!   and overprint, flatten no-op graphics states, opaque transparency
 //!   groups and opaque image soft masks, and return typed
 //!   [`Pdfx1aBlocker`] codes for the transparency and colour that remain.
+//! * [`placed`] — placed-PDF page embedding ([`place_pdf_page`]): import a
+//!   source PDF page as a `/Subtype /Form` XObject, cloning its content
+//!   stream and complete resource graph (fonts, images, colour spaces,
+//!   ExtGStates, patterns, shadings, nested forms and soft masks), mapping
+//!   the source page box, `/Rotate` and `/UserUnit` into the placement
+//!   matrix, carrying the page `/Group`, importing and merging
+//!   optional-content groups (and flattening them on request), checking or
+//!   relabelling the source PDF version (1.7 → 1.6 for PDF/X-4), and
+//!   optionally importing link annotations and named destinations.
 //!
-//! Not covered here: placed-PDF Form XObject embedding (importing a source
-//! page as a `/Subtype /Form` XObject with page-box/rotation/UserUnit and
-//! OCG rewrite) and JavaScript actions.
+//! Not covered here: JavaScript actions.
 
 use crate::error::{Error, Result};
 use crate::model::{Document, Object, Value};
@@ -79,6 +86,7 @@ pub mod marks;
 pub mod ocg;
 pub mod pdfx;
 pub mod pdfx1a;
+pub mod placed;
 
 mod text;
 
@@ -124,6 +132,10 @@ pub use pdfx::{
     OutputIntent, OutputIntentKind, PDFX1A_CONFORMANCE, PDFX1A_VERSION, PDFX4_VERSION,
 };
 pub use pdfx1a::{prepare_pdfx1a, Pdfx1aBlocker, Pdfx1aOptions, Pdfx1aReport};
+pub use placed::{
+    place_pdf_page, placement_matrix, PlacedOcg, PlacedOcgPolicy, PlacedPage, PlacedPdfOptions,
+    PlacedPlacement, SourcePageBox,
+};
 
 /// Format a coordinate or operand deterministically: integers without a
 /// decimal point, other values with up to four decimals and no trailing
