@@ -38,6 +38,9 @@ use crate::model::{Document, Object, Value};
 
 pub mod attachments;
 pub mod boxes;
+/// The raster image pipeline ([`crate::images`]) is also reachable from the
+/// prepress namespace.
+pub use crate::images;
 pub mod graphics;
 pub mod inks;
 pub mod marks;
