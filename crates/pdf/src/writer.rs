@@ -259,7 +259,7 @@ fn encrypt_value(writer: &EncryptionWriter, value: &mut Value) -> Result<()> {
 
 /// The sRGB ICC profile for the PDF/A OutputIntent (ICC sRGB2014, freely
 /// distributable).
-const SRGB_ICC: &[u8] = include_bytes!(concat!(
+pub(crate) const SRGB_ICC: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/data/icc/sRGB2014.icc"
 ));
@@ -575,6 +575,14 @@ pub fn write_pdfa4(document: &Document, level: PdfA4Level) -> Result<Vec<u8>> {
             ..Conformance::default()
         },
     )
+}
+
+/// Write `document` as a PDF/A-2b file (ISO 19005-2): PDF 1.7, the
+/// PDF/A-2b identification packet and an sRGB OutputIntent. See
+/// [`crate::prepress::pdfx::write_pdfa2b`] and
+/// [`crate::prepress::pdfx::check_pdfa2b`].
+pub fn write_pdfa2b(document: &Document) -> Result<Vec<u8>> {
+    crate::prepress::pdfx::write_pdfa2b(document)
 }
 
 /// Write `document` as a PDF/UA-2 file (ISO 14289-2:2024).

@@ -1,0 +1,259 @@
+//! Prepress and print-production support for the PDF writer: page boxes,
+//! trim/bleed and printer's marks, Separation and DeviceN ink colour spaces
+//! with spot/process gradient shadings, overprint and blend-mode graphics
+//! states, ICC output intents, optional-content groups, and the PDF/X-4,
+//! PDF/X-1a:2003 and PDF/A-2b writers with their conformance checks.
+//!
+//! The PDF-generation algorithms and rules here are ported from the
+//! DesignCraft PDF export (`crates/pdf` of storytold/designcraft, MIT OR
+//! Apache-2.0, taken under the MIT license) onto this crate's own COS
+//! document model; see `NOTICE` for the attribution. DesignCraft's
+//! page-layout, composition, flattening and proofing dependencies are not
+//! pulled in: this module writes directly through [`crate::writer`].
+//!
+//! What is covered:
+//!
+//! * [`boxes`] — the MediaBox/CropBox/BleedBox/TrimBox/ArtBox layout from a
+//!   trim rectangle and per-side bleed, the PDF/X box-nesting rules, and
+//!   applying boxes to a page.
+//! * [`marks`] — crop and bleed marks, registration targets, centre marks
+//!   (default and Japanese styles), and process/grey colour bars, drawn as
+//!   content-stream operators in the `/Separation /All` registration ink.
+//! * [`inks`] — `/Separation` and `/DeviceN` colour spaces with exact
+//!   linear tint transforms, axial shading dictionaries, and the
+//!   spot/process gradient ink planner (Separation for a single spot,
+//!   DeviceN with process colorants first for mixed inks and overprinting
+//!   process gradients).
+//! * [`graphics`] — ExtGState dictionaries for overprint (`/op`, `/OP`,
+//!   `/OPM`), alpha (`/CA`, `/ca`) and blend modes (`/BM`), plus
+//!   transparency-group dictionaries.
+//! * [`pdfx`] — `write_pdfx4`, `write_pdfx1a`, `write_pdfa2b`, the
+//!   checks `check_pdfx4`, `check_pdfx1a`, `check_pdfa2b`, `pdfx_version`,
+//!   the ICC output-intent builder and the XMP packets.
+//! * [`ocg`] — optional-content groups: `/OCProperties`, page `/Properties`
+//!   resources and marked-content wrapping.
+
+use crate::error::{Error, Result};
+use crate::model::{Document, Object, Value};
+
+pub mod boxes;
+pub mod graphics;
+pub mod inks;
+pub mod marks;
+pub mod ocg;
+pub mod pdfx;
+
+pub use boxes::{
+    box_nesting_issues, boxes_for_trim, page_boxes, page_has_trim_box, set_page_boxes, Bleed,
+    Boxes, Rect,
+};
+pub use graphics::{
+    gs_operator, set_ext_gstate, transparency_group_dict, BlendMode, GraphicsState,
+    GroupColorSpace, TransparencyGroup,
+};
+pub use inks::{
+    axial_shading, linear_device_n_program, plan_gradient_inks, Colorant, GradientInkPlan,
+    GradientInkStop, InkColor, InkGradientStop, InkSpace, ProcessInk,
+};
+pub use marks::{
+    draw_marks, mark_geometry, print_margins, Circle, ColorBar, MarkGeometry, MarkLine, MarkStyle,
+    Marks, Point,
+};
+pub use ocg::{
+    add_optional_content_group, ocg_marked_content_begin, ocg_marked_content_end, set_ocg_property,
+    wrap_ocg_content, OcgInitial, OptionalContentGroup,
+};
+pub use pdfx::{
+    check_pdfa2b, check_pdfx1a, check_pdfx4, icc_header, output_intent_value, pdfx_version,
+    set_output_intent, utc_timestamp, write_pdfa2b, write_pdfx1a, write_pdfx4, IccHeader,
+    OutputIntent, OutputIntentKind, PDFX1A_CONFORMANCE, PDFX1A_VERSION, PDFX4_VERSION,
+};
+
+/// Format a coordinate or operand deterministically: integers without a
+/// decimal point, other values with up to four decimals and no trailing
+/// zeros.
+pub(crate) fn number(value: f64) -> String {
+    if !value.is_finite() {
+        return "0".to_string();
+    }
+    let rounded = (value * 10_000.0).round() / 10_000.0;
+    if rounded == 0.0 {
+        return "0".to_string();
+    }
+    if rounded.fract() == 0.0 {
+        return format!("{}", rounded as i64);
+    }
+    let mut text = format!("{rounded:.4}");
+    while text.ends_with('0') {
+        text.pop();
+    }
+    if text.ends_with('.') {
+        text.pop();
+    }
+    text
+}
+
+/// The object number of the page at `index`, which must be an indirect
+/// object (s7.7.3.2).
+pub(crate) fn page_oid(document: &Document, index: usize) -> Result<i64> {
+    document
+        .page(index)
+        .and_then(|page| page.oid())
+        .ok_or_else(|| Error::Serialize {
+            message: format!("page {index} is out of range or is not an indirect object"),
+        })
+}
+
+/// The page dictionary entries, mutably.
+pub(crate) fn page_dict_mut(
+    document: &mut Document,
+    index: usize,
+) -> Result<&mut Vec<(Value, Value)>> {
+    let oid = page_oid(document, index)?;
+    match document
+        .objects
+        .get_mut(&oid)
+        .map(|object| &mut object.value)
+    {
+        Some(Value::Dictionary(entries)) => Ok(entries),
+        _ => Err(Error::Serialize {
+            message: format!("page {index} is missing or not a dictionary"),
+        }),
+    }
+}
+
+/// Replace `key` in a dictionary, keeping insertion order for existing keys
+/// by retaining the old position.
+pub(crate) fn put(entries: &mut Vec<(Value, Value)>, key: &[u8], value: Value) {
+    entries.retain(|(existing, _)| !matches!(existing, Value::Name(name) if name == key));
+    entries.push((Value::name(key.to_vec()), value));
+}
+
+/// The catalogue object number from the trailer `/Root`.
+pub(crate) fn catalog_oid(document: &Document) -> Result<i64> {
+    match document
+        .trailer
+        .as_ref()
+        .and_then(|trailer| trailer.get(b"Root"))
+    {
+        Some(Value::Reference { oid, .. }) => Ok(*oid),
+        _ => Err(Error::Serialize {
+            message: "the document has no trailer /Root reference".into(),
+        }),
+    }
+}
+
+/// The catalogue object's dictionary entries, mutably.
+pub(crate) fn catalog_entries_mut(document: &mut Document) -> Result<&mut Vec<(Value, Value)>> {
+    let oid = catalog_oid(document)?;
+    match document
+        .objects
+        .get_mut(&oid)
+        .map(|object| &mut object.value)
+    {
+        Some(Value::Dictionary(entries)) => Ok(entries),
+        _ => Err(Error::Serialize {
+            message: "the document catalog is missing or not a dictionary".into(),
+        }),
+    }
+}
+
+/// The next free object number.
+pub(crate) fn next_oid(document: &Document) -> i64 {
+    document.objects.keys().copied().max().unwrap_or(0) + 1
+}
+
+/// Add or replace one named entry in a category of the page's resource
+/// dictionary (`/ExtGState`, `/ColorSpace`, `/Properties`, ...).
+pub(crate) fn set_page_resource(
+    document: &mut Document,
+    page_index: usize,
+    category: &[u8],
+    name: &[u8],
+    value: Value,
+) -> Result<()> {
+    let existing = {
+        let page = document.page(page_index).ok_or_else(|| Error::Serialize {
+            message: format!("page {page_index} does not exist"),
+        })?;
+        page.resources().cloned()
+    };
+    let mut entries = match existing {
+        Some(Value::Dictionary(entries)) => entries,
+        _ => Vec::new(),
+    };
+    let mut category_entries = entries
+        .iter()
+        .find(|(key, _)| matches!(key, Value::Name(k) if k == category))
+        .and_then(|(_, value)| match value {
+            Value::Dictionary(entries) => Some(entries.clone()),
+            Value::Reference { oid, gen } => match document.object(*oid, *gen) {
+                Some(Object {
+                    value: Value::Dictionary(entries),
+                    ..
+                }) => Some(entries.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap_or_default();
+    put(&mut category_entries, name, value);
+    put(&mut entries, category, Value::Dictionary(category_entries));
+    let page_entries = page_dict_mut(document, page_index)?;
+    put(page_entries, b"Resources", Value::Dictionary(entries));
+    Ok(())
+}
+
+/// Append a content stream to a page, wiring it into `/Contents` (a single
+/// stream becomes an array of streams). Returns the new stream's object
+/// number.
+pub(crate) fn append_page_content(
+    document: &mut Document,
+    page_index: usize,
+    content: &[u8],
+) -> Result<i64> {
+    let existing = document
+        .page(page_index)
+        .ok_or_else(|| Error::Serialize {
+            message: format!("page {page_index} does not exist"),
+        })?
+        .dict()
+        .get(b"Contents")
+        .cloned();
+    let oid = next_oid(document);
+    document.insert(Object::indirect(
+        Value::Stream {
+            dict: vec![],
+            bytes: content.to_vec(),
+        },
+        oid,
+        0,
+    ));
+    let reference = Value::Reference { oid, gen: 0 };
+    let page_entries = page_dict_mut(document, page_index)?;
+    let contents = match existing {
+        None | Some(Value::Null) => reference,
+        Some(Value::Array(mut streams)) => {
+            streams.push(reference);
+            Value::Array(streams)
+        }
+        Some(single) => Value::Array(vec![single, reference]),
+    };
+    put(page_entries, b"Contents", contents);
+    Ok(oid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_are_trimmed_and_deterministic() {
+        assert_eq!(number(0.0), "0");
+        assert_eq!(number(-0.0), "0");
+        assert_eq!(number(3.0), "3");
+        assert_eq!(number(0.25), "0.25");
+        assert_eq!(number(14.173228), "14.1732");
+        assert_eq!(number(f64::NAN), "0");
+    }
+}

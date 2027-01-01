@@ -32,6 +32,7 @@ pub mod metadata;
 pub mod model;
 pub mod navigation;
 pub mod page;
+pub mod prepress;
 pub mod serializer;
 pub mod source;
 pub mod structure;

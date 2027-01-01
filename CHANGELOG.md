@@ -3,6 +3,20 @@
 All notable changes to `eikogram-pdf` are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- **`prepress` module**: page boxes and the PDF/X box-nesting rules
+  (`boxes`), trim/bleed marks, registration targets and colour bars
+  (`marks`), Separation/DeviceN ink colour spaces, the spot/process
+  gradient ink planner and axial shadings (`inks`), overprint/alpha/blend
+  ExtGStates and transparency group dictionaries (`graphics`),
+  optional-content groups (`ocg`), and the PDF/X-4, PDF/X-1a:2003 and
+  PDF/A-2b writers with their checks (`pdfx`). `writer::write_pdfa2b` is
+  the PDF/A-2b entry point. Portions derived from DesignCraft (MIT OR
+  Apache-2.0, taken under MIT); see `NOTICE`.
+
 ## [0.1.2] - 2026-12-30
 
 ### Added
