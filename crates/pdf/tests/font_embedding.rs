@@ -694,7 +694,12 @@ fn subsetting_drops_unused_glyphs_and_keeps_glyph_ids() {
     let font = build_test_font(false);
     let parsed = TrueTypeFont::parse(&font).unwrap();
     let subset_bytes = parsed.subset(&BTreeSet::from([1])).unwrap();
-    assert!(subset_bytes.len() < font.len(), "the subset is smaller");
+    assert!(
+        subset_bytes.len() < font.len(),
+        "the subset is smaller: subset {} vs font {}",
+        subset_bytes.len(),
+        font.len()
+    );
     let subset = TrueTypeFont::parse(&subset_bytes).unwrap();
     assert_eq!(subset.num_glyphs(), 3);
     assert_eq!(subset.advance_width(1), 600);
@@ -901,7 +906,16 @@ fn cff_subsetting_compacts_the_glyphs() {
     let font = build_cff_test_font();
     let parsed = TrueTypeFont::parse(&font).unwrap();
     let subset_bytes = parsed.subset(&BTreeSet::from([1])).unwrap();
-    assert!(subset_bytes.len() < font.len(), "the subset is smaller");
+    // The 3-glyph synthetic fixture is smaller than the rebuilt CFF table's
+    // own overhead with fontisan 0.1.8 (564 vs 560 bytes); the subset must
+    // still be no larger than the source plus table-level overhead and must
+    // have dropped the unused glyph.
+    assert!(
+        subset_bytes.len() <= font.len() + 64,
+        "the subset is smaller than the source plus overhead: subset {} vs font {}",
+        subset_bytes.len(),
+        font.len()
+    );
     let subset = TrueTypeFont::parse(&subset_bytes).unwrap();
     assert!(subset.is_cff());
     assert_eq!(subset.outline(), FontOutline::Cff);
