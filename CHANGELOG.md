@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Images: PDF image XObject pipeline (`images` module,
+  `drawing_to_document_with_options`, `embed_image`). JPEG pass-through as
+  `/DCTDecode` (including EXIF orientation via the upright placement
+  transform and CMYK JPEG `/Decode` handling); PNG, GIF, WebP, Netpbm, TGA,
+  QOI, DDS, TIFF and BMP decoded through the `eikopixel` codecs and written
+  as `/FlateDecode` DeviceRGB/DeviceGray/DeviceCMYK/Indexed (8- and 16-bit)
+  or re-encoded JPEG; alpha as `/SMask`; ICC tagging with `eikopixel-cms`
+  (own profiles, sRGB tagging, `srgb_output_intent`); EXIF/TIFF orientation
+  for decoded images; per-class compression/downsampling options
+  (`ImagePipelineOptions`, `ImageCompression`, `ImageCodec`, `Downsample`)
+  using `eikopixel::resample`; and the deterministic content-hash cache
+  (`ImageContentKey`, `ImagePipelineCache`). Portions derived from
+  DesignCraft (MIT OR Apache-2.0, taken under MIT); see `NOTICE`.
 - Prepress: embedded-file attachments API (`prepress::add_attachments`,
   `EmbeddedFileDescriptor`, `AfRelationship`) writing `/EmbeddedFile`
   streams, `/Filespec` (`/F`, `/UF`, `/AFRelationship`, `/EF`, `/Desc`,
@@ -19,6 +32,15 @@ All notable changes to `eikogram-pdf` are recorded here. The format follows
 
 ### Added
 
+- **`images` module**: raster image XObject pipeline with JPEG
+  pass-through, `eikopixel` codec decoding (PNG, GIF, WebP, Netpbm, TGA,
+  QOI, DDS, TIFF, BMP), Flate/DCT encoding, DeviceRGB/Gray/CMYK/Indexed and
+  ICCBased colour spaces, `/SMask` alpha, EXIF orientation, per-class
+  compression/downsampling options and a deterministic content-hash cache.
+  `drawing_to_document_with_options` configures it for the drawing lowering
+  (the default `drawing_to_document` keeps JPEG pass-through and embeds
+  decoded formats losslessly). Portions derived from DesignCraft (MIT OR
+  Apache-2.0, taken under MIT); see `NOTICE`.
 - **`prepress` module**: page boxes and the PDF/X box-nesting rules
   (`boxes`), trim/bleed marks, registration targets and colour bars
   (`marks`), Separation/DeviceN ink colour spaces, the spot/process

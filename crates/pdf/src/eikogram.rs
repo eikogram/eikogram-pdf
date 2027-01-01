@@ -13,10 +13,11 @@
 //!   resolved fills/strokes, text runs, clip definitions, and image
 //!   XObjects as [`Raster`] references. Everything the drawing model cannot
 //!   carry is recorded in the [`LossReport`] (see the stable codes below).
-//! * **from drawing** — [`drawing_to_document`] (and the [`FromDrawing`] impl
-//!   for [`Document`]) writes a [`Drawing`] into a PDF page content stream:
-//!   paths and shapes, paint, text runs, image XObjects, clip brackets, and
-//!   transform groups.
+//! * **from drawing** — [`drawing_to_document_with_options`] (and the
+//!   default-options [`drawing_to_document`] / [`FromDrawing`] impl for
+//!   [`Document`]) writes a [`Drawing`] into a PDF page content stream:
+//!   paths and shapes, paint, text runs, image XObjects through the
+//!   [`crate::images`] pipeline, clip brackets, and transform groups.
 //!
 //! # Losses (loud, never silent)
 //!
@@ -59,10 +60,20 @@
 //! `gradient-fill-unsupported`, `paint-opacity-unsupported` (the last two
 //! with the `gradients` feature),
 //! `stroke-none-with-zero-width`, `clip-missing`, `clip-reset-unsupported`,
-//! `clip-from-path-unsupported`, `image-png-unsupported`,
-//! `image-jpeg-unreadable`, `text-style`, `text-anchor`, `text-baseline`,
-//! `text-encoding-non-ascii`, `font-defaulted`, `run-provenance`,
-//! `run-device-paint`, `run-scale`, `canvas-scale`, `canvas-flag`.
+//! `clip-from-path-unsupported`, `text-style`, `text-anchor`,
+//! `text-baseline`, `text-encoding-non-ascii`, `font-defaulted`,
+//! `run-provenance`, `run-device-paint`, `run-scale`, `canvas-scale`,
+//! `canvas-flag`.
+//!
+//! Raster image losses come from the image XObject pipeline ([`crate::images`]):
+//! `image-png-unsupported` (a payload labelled PNG that is not a recognised
+//! raster format), `image-jpeg-unreadable`, `image-format-unsupported`,
+//! `image-decode-failed`, `image-unsupported`, `image-colorspace`,
+//! `image-limits-exceeded`, `image-encode-failed`, `image-resample-failed`,
+//! `image-invalid-options`, `image-invalid-surface`, `image-icc-invalid`,
+//! `image-icc-dropped`, `image-resampled`, `image-downsample-skipped`,
+//! `image-smask-8bit`, `image-bit-depth-reduced`, `image-jpeg-encoded`,
+//! `image-jpeg-encode-fallback` and `image-indexed-expanded`.
 //!
 //! # Geometry convention
 //!
@@ -86,6 +97,10 @@ use eikogram::{
 
 use crate::content::{parse_content, ContentItem, InlineImage, Operation};
 use crate::filters;
+use crate::images::{
+    image_content_key, prepare_image, upright_placement, ImageError, ImageFormat,
+    ImagePipelineOptions, PreparedImage,
+};
 use crate::model::{Document, Object, Value};
 use crate::page::{deref, resource_in, Page};
 
@@ -273,79 +288,9 @@ fn parse_hex_color(text: &str) -> Option<Color> {
     }
 }
 
-/// Parse the frame dimensions and component count out of a JPEG payload by
-/// walking its marker segments to the SOF marker.
-fn jpeg_frame(bytes: &[u8]) -> Option<(u32, u32, u8)> {
-    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
-        return None;
-    }
-    let mut index = 2usize;
-    while index + 1 < bytes.len() {
-        if bytes[index] != 0xFF {
-            index += 1;
-            continue;
-        }
-        // Skip fill bytes.
-        while index < bytes.len() && bytes[index] == 0xFF {
-            index += 1;
-        }
-        let Some(&marker) = bytes.get(index) else {
-            break;
-        };
-        index += 1;
-        // Standalone markers (SOI, EOI, RSTn, TEM).
-        if marker == 0xD8 || marker == 0xD9 || marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
-            continue;
-        }
-        let Some(high) = bytes.get(index) else {
-            break;
-        };
-        let Some(low) = bytes.get(index + 1) else {
-            break;
-        };
-        let length = usize::from(u16::from_be_bytes([*high, *low]));
-        if length < 2 {
-            break;
-        }
-        let is_sof = matches!(
-            marker,
-            0xC0 | 0xC1
-                | 0xC2
-                | 0xC3
-                | 0xC5
-                | 0xC6
-                | 0xC7
-                | 0xC9
-                | 0xCA
-                | 0xCB
-                | 0xCD
-                | 0xCE
-                | 0xCF
-        );
-        if is_sof {
-            let segment = bytes.get(index + 2..index + length)?;
-            if segment.len() < 6 {
-                return None;
-            }
-            let height = u32::from(u16::from_be_bytes([segment[1], segment[2]]));
-            let width = u32::from(u16::from_be_bytes([segment[3], segment[4]]));
-            let components = segment[5];
-            return Some((width, height, components));
-        }
-        if index + length > bytes.len() {
-            break;
-        }
-        index += length;
-    }
-    None
-}
-
 struct PendingImage {
     name: String,
-    payload: Vec<u8>,
-    width: u32,
-    height: u32,
-    color_space: &'static str,
+    image: PreparedImage,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -363,11 +308,13 @@ struct Lowerer {
     fonts: Vec<String>,
     font_names: HashMap<String, String>,
     images: Vec<PendingImage>,
+    image_cache: HashMap<crate::images::ImageContentKey, usize>,
+    image_options: ImagePipelineOptions,
     open: Vec<OpenKind>,
 }
 
 impl Lowerer {
-    fn new(width: f64, height: f64) -> Self {
+    fn new_with_options(width: f64, height: f64, image_options: ImagePipelineOptions) -> Self {
         Lowerer {
             width,
             height,
@@ -377,6 +324,8 @@ impl Lowerer {
             fonts: Vec::new(),
             font_names: HashMap::new(),
             images: Vec::new(),
+            image_cache: HashMap::new(),
+            image_options,
             open: Vec::new(),
         }
     }
@@ -1111,40 +1060,6 @@ impl Lowerer {
     }
 
     fn emit_image(&mut self, image: &ImageDraw) {
-        let (payload, frame) = match &image.raster.format {
-            RasterFormat::Jpeg { .. } => {
-                let frame = jpeg_frame(&image.raster.payload);
-                if frame.is_none() {
-                    self.loss.push(
-                        "image-jpeg-unreadable",
-                        "a JPEG raster payload has no readable SOF frame header",
-                    );
-                    return;
-                }
-                (image.raster.payload.clone(), frame.unwrap())
-            }
-            RasterFormat::Png => {
-                self.loss.push(
-                    "image-png-unsupported",
-                    "a PNG raster payload cannot be embedded in a PDF image XObject without re-encoding",
-                );
-                return;
-            }
-        };
-        let (pixel_width, pixel_height, components) = frame;
-        let color_space = match components {
-            1 => "DeviceGray",
-            3 => "DeviceRGB",
-            4 => "DeviceCMYK",
-            _ => {
-                self.loss.push(
-                    "image-colorspace",
-                    format!("a JPEG with {components} colour components has no PDF colour space"),
-                );
-                return;
-            }
-        };
-
         let (x, y, width, height) = match &image.arrangement {
             ImageArrangement::Calibrated {
                 width,
@@ -1186,24 +1101,77 @@ impl Lowerer {
             (y, height)
         };
 
-        let name = format!("Im{}", self.images.len() + 1);
-        self.images.push(PendingImage {
-            name: name.clone(),
-            payload,
-            width: pixel_width,
-            height: pixel_height,
-            color_space,
-        });
+        let (format_hint, payload) = match &image.raster.format {
+            RasterFormat::Jpeg { .. } => (Some(ImageFormat::Jpeg), image.raster.payload.clone()),
+            RasterFormat::Png => (None, image.raster.payload.clone()),
+        };
+        let placed_width = Some(width);
+        let key = image_content_key(&payload, format_hint, &self.image_options, placed_width);
+        let index = if let Some(&index) = self.image_cache.get(&key) {
+            index
+        } else {
+            match prepare_image(&payload, format_hint, &self.image_options, placed_width) {
+                Ok(prepared) => {
+                    for entry in prepared.loss.entries() {
+                        self.loss.push(entry.code.clone(), entry.detail.clone());
+                    }
+                    let name = format!("Im{}", self.images.len() + 1);
+                    self.images.push(PendingImage {
+                        name,
+                        image: prepared,
+                    });
+                    let index = self.images.len() - 1;
+                    self.image_cache.insert(key, index);
+                    index
+                }
+                Err(error) => {
+                    if matches!(image.raster.format, RasterFormat::Png)
+                        && matches!(error, ImageError::UnsupportedFormat(_))
+                    {
+                        self.loss.push(
+                            "image-png-unsupported",
+                            "a PNG raster payload cannot be embedded in a PDF image XObject without a recognised image encoding",
+                        );
+                    } else {
+                        self.loss.push(error.loss_code(), error.to_string());
+                    }
+                    return;
+                }
+            }
+        };
+        let name = self.images[index].name.clone();
+        let orientation = self.images[index].image.orientation;
 
-        let (px, py) = self.to_pdf(x, y + height);
         self.line("q");
-        self.line(&format!(
-            "{} 0 0 {} {} {} cm",
-            fmt_number(width),
-            fmt_number(height),
-            fmt_number(px),
-            fmt_number(py)
-        ));
+        if orientation == 1 {
+            let (px, py) = self.to_pdf(x, y + height);
+            self.line(&format!(
+                "{} 0 0 {} {} {} cm",
+                fmt_number(width),
+                fmt_number(height),
+                fmt_number(px),
+                fmt_number(py)
+            ));
+        } else {
+            // The passed-through JPEG keeps its stored pixels and EXIF
+            // orientation; place it so it displays upright in the box.
+            let ((draw_width, draw_height), coeffs) = upright_placement(orientation, width, height);
+            let a = coeffs[0] * draw_width;
+            let b = -coeffs[1] * draw_width;
+            let c = -coeffs[2] * draw_height;
+            let d = coeffs[3] * draw_height;
+            let e = x + coeffs[2] * draw_height + coeffs[4];
+            let f = self.height - y - coeffs[3] * draw_height - coeffs[5];
+            self.line(&format!(
+                "{} {} {} {} {} {} cm",
+                fmt_number(a),
+                fmt_number(b),
+                fmt_number(c),
+                fmt_number(d),
+                fmt_number(e),
+                fmt_number(f)
+            ));
+        }
         self.line(&format!("/{name} Do"));
         self.line("Q");
     }
@@ -1269,29 +1237,46 @@ impl Lowerer {
         }
 
         let mut xobject_entries: Vec<(Value, Value)> = Vec::new();
-        for image in &self.images {
+        let mut icc_oids: HashMap<Vec<u8>, i64> = HashMap::new();
+        for pending in &self.images {
+            let image = &pending.image;
+            let mut icc_oid = None;
+            if let Some(icc) = &image.icc_profile {
+                let oid = match icc_oids.get(&icc.profile) {
+                    Some(&oid) => oid,
+                    None => {
+                        let Some(stream) = image.icc_stream_value() else {
+                            continue;
+                        };
+                        let oid = next_oid;
+                        next_oid += 1;
+                        objects.insert(oid, Object::indirect(stream, oid, 0));
+                        icc_oids.insert(icc.profile.clone(), oid);
+                        oid
+                    }
+                };
+                icc_oid = Some(oid);
+            }
+            let mut smask_oid = None;
+            if image.smask.is_some() {
+                let Some(stream) = image.smask_stream_value() else {
+                    continue;
+                };
+                let oid = next_oid;
+                next_oid += 1;
+                objects.insert(oid, Object::indirect(stream, oid, 0));
+                smask_oid = Some(oid);
+            }
+            let Ok(value) = image.xobject_value(smask_oid, icc_oid) else {
+                continue;
+            };
             let oid = next_oid;
             next_oid += 1;
-            objects.insert(
-                oid,
-                Object::indirect(
-                    Value::Stream {
-                        dict: vec![
-                            (name("Type"), name("XObject")),
-                            (name("Subtype"), name("Image")),
-                            (name("Width"), integer(i64::from(image.width))),
-                            (name("Height"), integer(i64::from(image.height))),
-                            (name("ColorSpace"), name(image.color_space)),
-                            (name("BitsPerComponent"), integer(8)),
-                            (name("Filter"), name("DCTDecode")),
-                        ],
-                        bytes: image.payload.clone(),
-                    },
-                    oid,
-                    0,
-                ),
-            );
-            xobject_entries.push((Value::name(image.name.as_bytes().to_vec()), reference(oid)));
+            objects.insert(oid, Object::indirect(value, oid, 0));
+            xobject_entries.push((
+                Value::name(pending.name.as_bytes().to_vec()),
+                reference(oid),
+            ));
         }
         if !xobject_entries.is_empty() {
             resource_entries.push((name("XObject"), Value::Dictionary(xobject_entries)));
@@ -1560,6 +1545,30 @@ fn arc_to_cubics(
 /// or non-positive canvas). Projection losses are reported in the returned
 /// [`LoweredDocument::loss`].
 pub fn drawing_to_document(drawing: &Drawing) -> Result<LoweredDocument, LossReport> {
+    drawing_to_document_with_options(drawing, &ImagePipelineOptions::default())
+}
+
+/// Lower an Eikogram Drawing into a PDF document with one page, using the
+/// given raster image pipeline options ([`ImagePipelineOptions`]).
+///
+/// Identical raster payloads under the same settings and placement width
+/// share one image XObject through the deterministic content-hash cache;
+/// [`ImagePipelineOptions::default`] keeps JPEG pass-through and writes
+/// decoded formats losslessly.
+///
+/// # Errors
+///
+/// Returns a [`LossReport`] when the drawing cannot form a page (a non-finite
+/// or non-positive canvas) or the image options are invalid
+/// (`image-invalid-options`). Projection and image losses are reported in
+/// the returned [`LoweredDocument::loss`].
+pub fn drawing_to_document_with_options(
+    drawing: &Drawing,
+    image_options: &ImagePipelineOptions,
+) -> Result<LoweredDocument, LossReport> {
+    if let Err(error) = image_options.check() {
+        return Err(LossReport::loss(error.loss_code(), error.to_string()));
+    }
     let canvas = &drawing.canvas;
     if !canvas.width.is_finite()
         || !canvas.height.is_finite()
@@ -1574,7 +1583,7 @@ pub fn drawing_to_document(drawing: &Drawing) -> Result<LoweredDocument, LossRep
             ),
         ));
     }
-    let mut lowerer = Lowerer::new(canvas.width, canvas.height);
+    let mut lowerer = Lowerer::new_with_options(canvas.width, canvas.height, image_options.clone());
     if canvas.scale != 1 {
         lowerer.loss.push(
             "canvas-scale",

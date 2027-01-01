@@ -92,6 +92,14 @@ bytes across two runs.
   shadings, overprint/alpha/blend-mode graphics states and transparency
   groups, ICC output intents, optional-content groups, and the PDF/X-4,
   PDF/X-1a:2003 and PDF/A-2b writers with their checks.
+- Embeds raster images (`images`): JPEG pass-through as `/DCTDecode` and
+  PNG, GIF, WebP, Netpbm, TGA, QOI, DDS, TIFF and BMP decoded through the
+  `eikopixel` codecs into `/FlateDecode` RGB/Gray/CMYK/Indexed (8- and
+  16-bit) or `/DCTDecode` image XObjects, with `/SMask` alpha, ICC tagging
+  (`eikopixel-cms`), EXIF orientation, per-class compression/downsampling
+  options (`ImagePipelineOptions`, `ImageCodec`, `Downsample`) and a
+  deterministic content-hash cache. Use `drawing_to_document_with_options`
+  (or `embed_image`) to configure it.
 
 == Conformance lens
 

@@ -7,7 +7,13 @@ Third-party material
 Portions of the prepress support (crates/pdf/src/prepress: page boxes and
 box-nesting rules, printer's marks, ink colour spaces and the gradient ink
 planner, graphics states, optional-content groups, and the PDF/X-4,
-PDF/X-1a:2003 and PDF/A-2b writers and checks) are derived from DesignCraft
+PDF/X-1a:2003 and PDF/A-2b writers and checks) and of the raster image
+pipeline (crates/pdf/src/images.rs: image XObject embedding, colour-space
+and colour-space arrays, alpha/soft-mask handling, the EXIF upright
+placement table, the compression/downsampling plan and scratch budget, the
+JPEG pass-through/re-encode and CMYK JPEG rules, ICC tagging, and the
+content-keyed conversion cache; and the image lowering in
+crates/pdf/src/eikogram.rs) are derived from DesignCraft
 (https://github.com/storytold/designcraft), crates/pdf and crates/geom:
 
   DesignCraft
