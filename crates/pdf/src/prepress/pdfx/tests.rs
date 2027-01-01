@@ -602,3 +602,198 @@ fn pdfx_version_rejects_unreadable_files() {
     let plain = crate::writer::write(&document(None, None, true)).unwrap();
     assert_eq!(pdfx_version(&plain).unwrap(), None);
 }
+
+#[test]
+fn check_pdfx1a_matches_designcraft_colour_font_and_trapped_findings() {
+    // A Separation with an RGB alternate, an NChannel DeviceN, and a font
+    // used for visible text that is not embedded.
+    let resources = Value::Dictionary(vec![
+        (
+            Value::name(b"ColorSpace"),
+            Value::Dictionary(vec![
+                (
+                    Value::name(b"Bad"),
+                    Value::Array(vec![
+                        Value::name(b"Separation"),
+                        Value::name(b"Spot"),
+                        Value::name(b"DeviceRGB"),
+                        Value::Dictionary(vec![
+                            (Value::name(b"FunctionType"), Value::Integer(2)),
+                            (Value::name(b"N"), Value::Integer(1)),
+                        ]),
+                    ]),
+                ),
+                (
+                    Value::name(b"N"),
+                    Value::Array(vec![
+                        Value::name(b"DeviceN"),
+                        Value::Array(vec![Value::name(b"Cyan"), Value::name(b"Spot")]),
+                        Value::name(b"DeviceCMYK"),
+                        Value::Dictionary(vec![
+                            (Value::name(b"FunctionType"), Value::Integer(2)),
+                            (Value::name(b"N"), Value::Integer(1)),
+                        ]),
+                        Value::Dictionary(vec![(
+                            Value::name(b"Subtype"),
+                            Value::name(b"NChannel"),
+                        )]),
+                    ]),
+                ),
+            ]),
+        ),
+        (
+            Value::name(b"Font"),
+            Value::Dictionary(vec![(
+                Value::name(b"F1"),
+                Value::Dictionary(vec![
+                    (Value::name(b"Type"), Value::name(b"Font")),
+                    (Value::name(b"Subtype"), Value::name(b"Type1")),
+                    (Value::name(b"BaseFont"), Value::name(b"Helvetica")),
+                ]),
+            )]),
+        ),
+    ]);
+    let mut doc = document(
+        Some("0 0 0 1 k 0 0 10 10 re f /Bad cs 1 scn /N cs 1 1 scn BT /F1 12 Tf (Hi) Tj ET\n"),
+        Some(resources),
+        true,
+    );
+    doc.version = Some("1.4".to_string());
+    let bytes = crate::writer::write(&doc).unwrap();
+    let issues = check_pdfx1a(&bytes);
+    assert!(
+        issues.iter().any(|issue| issue.contains("alternate space")),
+        "{issues:?}"
+    );
+    assert!(
+        issues.iter().any(|issue| issue.contains("NChannel")),
+        "{issues:?}"
+    );
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.contains("isn't embedded") && issue.contains("Helvetica")),
+        "{issues:?}"
+    );
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.contains("/Trapped True or False")),
+        "{issues:?}"
+    );
+
+    // Device RGB fills name DeviceRGB in the finding (DesignCraft wording).
+    let rgb = document(Some("1 0 0 rg 0 0 10 10 re f\n"), None, true);
+    let mut rgb_doc = rgb;
+    rgb_doc.version = Some("1.4".to_string());
+    let bytes = crate::writer::write(&rgb_doc).unwrap();
+    let issues = check_pdfx1a(&bytes);
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.starts_with("RGB fills or strokes on page 1:")
+                && issue.contains("DeviceRGB")),
+        "{issues:?}"
+    );
+
+    // A v4 output intent profile is reported as ICC v4.
+    let mut doc = document(None, None, true);
+    doc.version = Some("1.4".to_string());
+    let v4 = OutputIntent::pdfx(cmyk_profile(4), "FOGRA39").unwrap();
+    let intent_oid = output_intent_value(&mut doc, &v4).unwrap();
+    let catalog = crate::prepress::catalog_entries_mut(&mut doc).unwrap();
+    crate::prepress::put(
+        catalog,
+        b"OutputIntents",
+        Value::Array(vec![Value::Reference {
+            oid: intent_oid,
+            gen: 0,
+        }]),
+    );
+    let bytes = crate::writer::write(&doc).unwrap();
+    let issues = check_pdfx1a(&bytes);
+    assert!(
+        issues.iter().any(|issue| issue.contains("ICC v4")),
+        "{issues:?}"
+    );
+}
+
+#[test]
+fn check_pdfx1a_accepts_spots_over_cmyk_and_grey() {
+    let resources = Value::Dictionary(vec![(
+        Value::name(b"ColorSpace"),
+        Value::Dictionary(vec![
+            (
+                Value::name(b"Gold"),
+                Value::Array(vec![
+                    Value::name(b"Separation"),
+                    Value::name(b"Gold"),
+                    Value::name(b"DeviceCMYK"),
+                    Value::Dictionary(vec![
+                        (Value::name(b"FunctionType"), Value::Integer(2)),
+                        (
+                            Value::name(b"Domain"),
+                            Value::Array(vec![Value::Integer(0), Value::Integer(1)]),
+                        ),
+                        (
+                            Value::name(b"C0"),
+                            Value::Array(vec![
+                                Value::Integer(0),
+                                Value::Integer(0),
+                                Value::Integer(0),
+                                Value::Integer(0),
+                            ]),
+                        ),
+                        (
+                            Value::name(b"C1"),
+                            Value::Array(vec![
+                                Value::Real(0.0),
+                                Value::Real(0.3),
+                                Value::Real(1.0),
+                                Value::Real(0.0),
+                            ]),
+                        ),
+                        (Value::name(b"N"), Value::Integer(1)),
+                    ]),
+                ]),
+            ),
+            (
+                Value::name(b"Tone"),
+                Value::Array(vec![
+                    Value::name(b"DeviceN"),
+                    Value::Array(vec![Value::name(b"Cyan"), Value::name(b"Gold")]),
+                    Value::name(b"DeviceCMYK"),
+                    Value::Dictionary(vec![
+                        (Value::name(b"FunctionType"), Value::Integer(2)),
+                        (Value::name(b"N"), Value::Integer(1)),
+                    ]),
+                ]),
+            ),
+        ]),
+    )]);
+    let mut doc = document(
+        Some("0 0 0 1 k 0 0 10 10 re f 0.5 G /Gold cs 1 scn /Tone cs 1 1 scn 0 0 5 5 re f\n"),
+        Some(resources),
+        true,
+    );
+    doc.version = Some("1.4".to_string());
+    let intent = OutputIntent::pdfx(cmyk_profile(2), "Custom").unwrap();
+    let intent_oid = output_intent_value(&mut doc, &intent).unwrap();
+    let catalog = crate::prepress::catalog_entries_mut(&mut doc).unwrap();
+    crate::prepress::put(
+        catalog,
+        b"OutputIntents",
+        Value::Array(vec![Value::Reference {
+            oid: intent_oid,
+            gen: 0,
+        }]),
+    );
+    let bytes = crate::writer::write(&doc).unwrap();
+    let issues = check_pdfx1a(&bytes);
+    assert!(
+        !issues
+            .iter()
+            .any(|issue| issue.contains("alternate") || issue.contains("ICC-based")),
+        "{issues:?}"
+    );
+}

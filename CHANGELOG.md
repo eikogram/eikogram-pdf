@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- Prepress colour conversion (`prepress::color`): `ColorConversionOptions`
+  and `CmykConverter` (sRGB → destination, working CMYK → destination,
+  solid and image rendering intents, black point compensation, Preserve
+  Numbers, destination and working profiles by built-in name or ICC
+  bytes) over `eikopixel-cms`; `apply_default_cmyk` / `apply_default_rgb`
+  for the `/DefaultCMYK` / `/DefaultRGB` resource scopes on Pages,
+  Form XObjects, soft-mask forms, tiling patterns and Type 3 fonts;
+  `convert_document_colors` / `convert_document_to_destination` rewriting
+  content-stream colour operators (`rg`/`RG`, `k`/`K`, `cs`/`CS`,
+  `sc`/`scn`/`SC`/`SCN` in DeviceRGB, DeviceCMYK, ICCBased, CalRGB,
+  CalGray, Lab, Indexed and the device defaults), resource colour spaces,
+  image XObjects (RGB, ICCBased, Lab, Indexed palettes, inline images) and
+  shadings to the destination CMYK with the destination OutputIntent set.
+  Portions derived from DesignCraft's `color_out.rs` and `default_cmyk.rs`
+  (MIT OR Apache-2.0, taken under MIT); see `NOTICE`.
+- Prepress PDF/X-1a:2003 preparation (`prepress::pdfx1a`):
+  `prepare_pdfx1a(&mut Document, &Pdfx1aOptions) -> Result<Pdfx1aReport>`
+  converting compliant colour to DeviceCMYK/Separation/DeviceN, preserving
+  spot inks and overprint, flattening no-op ExtGState entries, opaque
+  non-knockout transparency groups and opaque image soft masks, stripping
+  `/Interpolate`, and returning typed `Pdfx1aBlocker` codes
+  (`transparency-constant-alpha`, `transparency-blend-mode`,
+  `transparency-soft-mask`, `transparency-group`, `colour-device-rgb`,
+  `colour-icc-based`, `colour-calibrated`, `colour-alternate-space`,
+  `colour-nchannel`, `font-unembedded`, ...) for what remains. `write_pdfx1a`
+  now prepares the document first, so convertible RGB and opaque-group
+  documents are accepted; `check_pdfx1a` gained DesignCraft's alternate
+  space, NChannel, `/Trapped` and embedded-font findings. Portions derived
+  from DesignCraft's `pdfx1a.rs` and `craft-prepress` rules (MIT OR
+  Apache-2.0, taken under MIT); see `NOTICE`.
 - Images: PDF image XObject pipeline (`images` module,
   `drawing_to_document_with_options`, `embed_image`). JPEG pass-through as
   `/DCTDecode` (including EXIF orientation via the upright placement

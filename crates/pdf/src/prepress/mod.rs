@@ -32,6 +32,20 @@
 //!   the ICC output-intent builder and the XMP packets.
 //! * [`ocg`] — optional-content groups: `/OCProperties`, page `/Properties`
 //!   resources and marked-content wrapping.
+//! * [`color`] — colour conversion into a destination CMYK profile
+//!   ([`CmykConverter`], [`ColorConversionOptions`]): sRGB and working
+//!   CMYK to the destination with the solid/image intents and black point
+//!   compensation, Preserve Numbers, the `DefaultCMYK`/`DefaultRGB`
+//!   resource scopes over Pages, Form XObjects, soft-mask forms, tiling
+//!   patterns and Type 3 fonts, and the document conversion lane
+//!   ([`convert_document_colors`], [`convert_document_to_destination`]) for
+//!   content-stream colour operators, resource colour spaces, images and
+//!   shadings.
+//! * [`pdfx1a`] — PDF/X-1a:2003 preparation ([`prepare_pdfx1a`]): convert
+//!   compliant colour to DeviceCMYK/Separation/DeviceN, preserve spot inks
+//!   and overprint, flatten no-op graphics states, opaque transparency
+//!   groups and opaque image soft masks, and return typed
+//!   [`Pdfx1aBlocker`] codes for the transparency and colour that remain.
 
 use crate::error::{Error, Result};
 use crate::model::{Document, Object, Value};
@@ -41,16 +55,24 @@ pub mod boxes;
 /// The raster image pipeline ([`crate::images`]) is also reachable from the
 /// prepress namespace.
 pub use crate::images;
+pub mod color;
 pub mod graphics;
 pub mod inks;
 pub mod marks;
 pub mod ocg;
 pub mod pdfx;
+pub mod pdfx1a;
 
 pub use attachments::{add_attachments, AfRelationship, EmbeddedFileDescriptor};
 pub use boxes::{
     box_nesting_issues, boxes_for_trim, page_boxes, page_has_trim_box, set_page_boxes, Bleed,
     Boxes, Rect,
+};
+pub use color::{
+    apply_default_cmyk, apply_default_rgb, builtin_cmyk_profile, convert_document_colors,
+    convert_document_to_destination, destination_cmyk_profile, destination_output_intent,
+    uses_device_cmyk, uses_device_rgb, working_cmyk_profile, CmykConverter, ColorConversion,
+    ColorConversionOptions, ColorConversionReport, DeviceColor, DOCUMENT_CMYK,
 };
 pub use graphics::{
     gs_operator, set_ext_gstate, transparency_group_dict, BlendMode, GraphicsState,
@@ -73,6 +95,7 @@ pub use pdfx::{
     set_output_intent, utc_timestamp, write_pdfa2b, write_pdfx1a, write_pdfx4, IccHeader,
     OutputIntent, OutputIntentKind, PDFX1A_CONFORMANCE, PDFX1A_VERSION, PDFX4_VERSION,
 };
+pub use pdfx1a::{prepare_pdfx1a, Pdfx1aBlocker, Pdfx1aOptions, Pdfx1aReport};
 
 /// Format a coordinate or operand deterministically: integers without a
 /// decimal point, other values with up to four decimals and no trailing
